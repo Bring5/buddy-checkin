@@ -1,0 +1,73 @@
+# Buddy 加油站 · GitHub Actions 云端自动签到
+
+每天 **10:00（北京时间 = UTC 02:00）** 自动运行一次，在同一次运行中完成 **签到** 与 **派猫猫旅行**，
+并把结果通过 **163 邮箱** 推送给你（签到与猫猫分两节展示）。
+
+## 目录结构
+
+```
+.github/workflows/buddy-daily.yml   # 定时任务 + 云端运行 + 163 邮件
+buddy_checkin.js                    # 签到/派猫核心脚本（云端 token 模式 + 本机导出模式）
+export_token.sh                     # 本机刷新：读取登录态→导出 token→注入仓库 secret
+setup.sh                            # 一键部署：建仓库、推送、注入 secret
+```
+
+## 设计要点（满足原始约束）
+
+- **云端无本机登录态**：`buddy_checkin.js` 云端模式只读 `WORKBUDDY_TOKEN/ENDPOINT/UID/ENTERPRISE_ID/DOMAIN` 这 5 个 secret 直接发请求，
+  跳过本地凭据读取与 Electron 重启。
+- **token 不落盘/不回显/不进日志**：本机 `export_token.sh` 用 `gh secret set … --stdin` 注入，明文只走管道；脚本对所有输出做了脱敏（`redact`）。
+- **解释器不硬编码版本号**：`export_token.sh` 用 `command -v node` 取解释器、动态探测 WorkBuddy 运行时；Actions 用 `setup-node@v4` 仅指定大版本 `20`。
+- **单次运行同时完成签到 + 派猫**；猫猫旅行逻辑内置：**先领已到家的旅行积分 → 再判断是否派新一趟 → 当天已派过自动跳过**。
+- **猫猫失败不影响签到结论**：`success` 仅由签到决定，旅行段整体 `try/catch` 隔离。
+- **接口名以实际请求为准**：全部逆向自桌面端并在本地实跑验证，无网上流传旧名。
+
+## 你需要做的（交互两步 + 三个 secret）
+
+> 以下命令在 **普通 PowerShell / CMD**（不是本聊天环境）里执行，因为 `gh auth login` 需要浏览器授权。
+
+### 1. 安装并登录 GitHub CLI
+
+```powershell
+winget install --id GitHub.cli      # 若没有 winget，可用 scoop install gh
+gh auth login                       # 选 GitHub.com / HTTPS，按提示浏览器授权
+```
+
+### 2. 运行一键部署
+
+在本仓库根目录打开终端，执行：
+
+```powershell
+# 若这次就提供 163 凭据（MAIL_TO 可同 SMTP_USERNAME）：
+$env:SMTP_USERNAME="你的163邮箱@163.com"
+$env:SMTP_PASSWORD="163邮箱授权码(非登录密码)"
+$env:MAIL_TO="接收邮箱@163.com"
+bash setup.sh
+
+# 或先不提供 163 凭据，跑完后再手动设：
+bash setup.sh
+```
+
+脚本会自动：`git init/commit` → 创建私有仓库并推送 → 运行 `export_token.sh` 注入 token 类 secret →（若提供）注入 163 secret。
+
+### 3. 若未在第 2 步提供 163 凭据，手动补三个 secret
+
+```powershell
+printf '%s' '你的163邮箱@163.com' | gh secret set SMTP_USERNAME --stdin
+printf '%s' '163邮箱授权码'        | gh secret set SMTP_PASSWORD --stdin
+printf '%s' '接收邮箱@163.com'     | gh secret set MAIL_TO --stdin
+```
+
+> 163「授权码」在 163 邮箱网页版 → 设置 → POP3/SMTP/IMAP 里开启 SMTP 后获取，**不是邮箱登录密码**。
+
+## 验证
+
+- 进仓库 **Actions** 页面，找到 “Buddy 加油站每日签到”，点 **Run workflow** 手动跑一次。
+- 成功后你的 163 邮箱会收到一封分两节的报告（签到结果 / 猫猫旅行状态），附件含脱敏后的原始接口返回。
+
+## 维护
+
+- **token 失效**：token 由本机登录态派生，客户端重新登录/登出后失效。届时重跑 `bash export_token.sh` 重新注入即可。
+  脚本对 `401/403` 会判定 `AUTH_REJECTED` 并在邮件里告警。
+- **时区说明**：GitHub cron 为 UTC，`0 2 * * *` = 北京 10:00。免费版 scheduled run 偶尔延迟数分钟属正常。
+- **邮件步骤不影响领积分**：即使 163 secret 暂未配置，签到/派猫已先执行，仅邮件通知会失败。

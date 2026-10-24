@@ -1,0 +1,102 @@
+name: Buddy 加油站每日签到
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 触发：每天 10:00（北京时间 = UTC 02:00）自动跑一次；也支持在 Actions 页面手动触发。
+# GitHub 的 cron 使用 UTC，东八区 +8h ⇒ 02:00 UTC = 10:00 CST。
+# ─────────────────────────────────────────────────────────────────────────────
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  checkin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      # 解释器动态获取：仅指定大版本，具体路径由 runner 提供，不硬编码版本路径。
+      - name: 准备 Node.js 解释器
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # 云端 token 模式：从 secret 读取，不依赖本机登录态。
+      # token 明文仅在进程内存与请求头，脚本已对所有输出做脱敏。
+      - name: 运行签到与派猫猫旅行
+        id: checkin
+        continue-on-error: true
+        env:
+          WORKBUDDY_TOKEN: ${{ secrets.WORKBUDDY_TOKEN }}
+          WORKBUDDY_ENDPOINT: ${{ secrets.WORKBUDDY_ENDPOINT }}
+          WORKBUDDY_UID: ${{ secrets.WORKBUDDY_UID }}
+          WORKBUDDY_ENTERPRISE_ID: ${{ secrets.WORKBUDDY_ENTERPRISE_ID }}
+          WORKBUDDY_DOMAIN: ${{ secrets.WORKBUDDY_DOMAIN }}
+        run: |
+          node buddy_checkin.js > result.json
+          # 仅打印脱敏后的结果（脚本已对 token 等敏感字段脱敏）
+          cat result.json
+
+      # 解析上一步的脱敏 JSON，生成后续步骤可用的变量（签到与猫猫分开提取）。
+      - name: 解析结果并生成变量
+        id: parse
+        if: always()
+        run: |
+          node -e '
+            const fs=require("fs");
+            let o={};
+            try { o=JSON.parse(fs.readFileSync("result.json","utf8")); } catch(e){}
+            const out=(k,v)=>console.log(k+"="+(v==null?"":String(v)).replace(/\r?\n/g," "));
+            const c=o.checkin||{}; const t=o.travel||{};
+            out("success", o.success?"true":"false");
+            out("checkin_result", o.checkin_result||"");
+            out("today_credit", c.today_credit);
+            out("streak_days", c.streak_days);
+            out("total_credits", c.total_credits);
+            out("travel_result", t.result||"");
+            out("travel_claim", t.claim||"");
+            out("travel_dispatch", t.dispatch||"");
+            out("needs_attention", o.needs_attention?"true":"false");
+            out("report", o.report||"");
+          ' >> "$GITHUB_OUTPUT"
+
+      # 始终发送 163 邮箱通知（含失败告警）；签到与猫猫分两节展示，清晰可辨。
+      - name: 发送 163 邮箱通知
+        if: always()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.163.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.SMTP_USERNAME }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          subject: "Buddy 加油站每日签到 · ${{ steps.parse.outputs.success == 'true' && '成功' || '失败/异常' }}"
+          from: ${{ secrets.SMTP_USERNAME }}
+          to: ${{ secrets.MAIL_TO }}
+          convert_markdown: true
+          body: |
+            # WorkBuddy「Buddy 加油站」每日签到报告
+
+            ## 一、签到结果
+            - **整体状态**：${{ steps.parse.outputs.success == 'true' && '✅ 成功' || '❌ 失败 / 异常' }}
+            - **签到结论**：${{ steps.parse.outputs.checkin_result }}
+            - **本次获得积分**：${{ steps.parse.outputs.today_credit }}
+            - **连续签到天数**：${{ steps.parse.outputs.streak_days }}
+            - **当前积分总额**：${{ steps.parse.outputs.total_credits }}
+
+            ## 二、猫猫旅行状态
+            - **旅行处理结论**：${{ steps.parse.outputs.travel_result }}
+            - **领取 / 提示**：${{ steps.parse.outputs.travel_claim }}
+            - **派发结果**：${{ steps.parse.outputs.travel_dispatch }}
+            - **是否需手动处理**：${{ steps.parse.outputs.needs_attention == 'true' && '⚠️ 是' || '否' }}
+
+            ---
+            > 说明：猫猫旅行失败不影响签到结论，签到成功即视为整体成功。
+            > 完整「脱敏后的原始接口返回」见附件 `result.json`（其中不含任何 token 明文）。
+
+          attachments: result.json
