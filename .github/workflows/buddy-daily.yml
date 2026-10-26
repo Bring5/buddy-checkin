@@ -67,7 +67,8 @@ jobs:
 
       # 始终发送 163 邮箱通知（含失败告警）；签到与猫猫分两节展示，清晰可辨。
       - name: 发送 163 邮箱通知
-        if: always()
+        if: ${{ always() && secrets.SMTP_PASSWORD != '' }}
+        continue-on-error: true
         uses: dawidd6/action-send-mail@v3
         with:
           server_address: smtp.163.com
