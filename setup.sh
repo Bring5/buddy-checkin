@@ -48,9 +48,9 @@ echo "=== [4/5] 注入 token 类 secret（读取本机登录态，明文不落�
 
 echo "=== [5/5] 注入 163 邮箱 secret（如本次提供了） ==="
 if [ -n "${SMTP_USERNAME:-}" ] && [ -n "${SMTP_PASSWORD:-}" ] && [ -n "${MAIL_TO:-}" ]; then
-  printf '%s' "$SMTP_USERNAME" | gh secret set SMTP_USERNAME --stdin
-  printf '%s' "$SMTP_PASSWORD" | gh secret set SMTP_PASSWORD --stdin
-  printf '%s' "$MAIL_TO"       | gh secret set MAIL_TO --stdin
+  printf '%s' "$SMTP_USERNAME" | gh secret set SMTP_USERNAME
+  printf '%s' "$SMTP_PASSWORD" | gh secret set SMTP_PASSWORD
+  printf '%s' "$MAIL_TO"       | gh secret set MAIL_TO
   echo "163 邮箱 secret 已注入。"
 else
   echo "未提供 163 凭据，请手动设置（三选，均不回显）："

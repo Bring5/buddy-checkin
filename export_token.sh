@@ -75,11 +75,11 @@ if [ -z "$TOKEN" ]; then
 fi
 
 # 5) 通过 gh 注入 secret（--stdin 避免 token 进入命令行参数/日志）
-printf '%s' "$TOKEN"    | gh secret set WORKBUDDY_TOKEN --stdin
-printf '%s' "$ENDPOINT" | gh secret set WORKBUDDY_ENDPOINT --stdin
-printf '%s' "$UIDV"     | gh secret set WORKBUDDY_UID --stdin
-printf '%s' "$ENT"      | gh secret set WORKBUDDY_ENTERPRISE_ID --stdin
-printf '%s' "$DOM"      | gh secret set WORKBUDDY_DOMAIN --stdin
+printf '%s' "$TOKEN"    | gh secret set WORKBUDDY_TOKEN
+printf '%s' "$ENDPOINT" | gh secret set WORKBUDDY_ENDPOINT
+printf '%s' "$UIDV"     | gh secret set WORKBUDDY_UID
+printf '%s' "$ENT"      | gh secret set WORKBUDDY_ENTERPRISE_ID
+printf '%s' "$DOM"      | gh secret set WORKBUDDY_DOMAIN
 
 # 6) 不回显明文；仅确认脱敏后长度
 MASK_LEN="$(printf '%s' "$TOKEN" | "$NODE_BIN" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(s.length))')"
