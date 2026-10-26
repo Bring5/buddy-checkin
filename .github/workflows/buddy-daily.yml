@@ -65,13 +65,13 @@ jobs:
             out("report", o.report||"");
           ' >> "$GITHUB_OUTPUT"
 
-      # 始终发送 163 邮箱通知（含失败告警）；签到与猫猫分两节展示，清晰可辨。
-      - name: 发送 163 邮箱通知
+      # 始终发送 QQ 邮箱通知（含失败告警）；签到与猫猫分两节展示，清晰可辨。
+      - name: 发送 QQ 邮箱通知
         if: always()
         continue-on-error: true
         uses: dawidd6/action-send-mail@v3
         with:
-          server_address: smtp.163.com
+          server_address: smtp.qq.com
           server_port: 465
           secure: true
           username: ${{ secrets.SMTP_USERNAME }}

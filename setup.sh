@@ -5,17 +5,17 @@
 # 前置（交互两步，必须你本人完成）：
 #   1) 安装 gh 并登录：  winget install --id GitHub.cli   （或 scoop install gh）
 #                        gh auth login        # 浏览器 OAuth，选 GitHub.com / HTTPS
-#   2) 准备好 163 邮箱授权码（非登录密码），运行本脚本时通过环境变量传入，或事后手动设。
+#   2) 准备好 QQ 邮箱授权码（非登录密码），运行本脚本时通过环境变量传入，或事后手动设。
 #
 # 本脚本会自动完成：
 #   - git init / add / commit（若尚未初始化）
 #   - 在 GitHub 创建私有仓库并推送
 #   - 运行 export_token.sh 把 token 类 secret 注入仓库
-#   - 若提供了 163 凭据，一并注入 SMTP secret
+#   - 若提供了 QQ 邮箱凭据，一并注入 SMTP secret
 #
 # 用法：
 #   ./setup.sh
-#   SMTP_USERNAME=your@163.com SMTP_PASSWORD=xxxx MAIL_TO=your@163.com ./setup.sh
+#   SMTP_USERNAME=your@qq.com SMTP_PASSWORD=xxxx MAIL_TO=your@qq.com ./setup.sh
 # ============================================================================
 set -euo pipefail
 
@@ -46,17 +46,17 @@ fi
 echo "=== [4/5] 注入 token 类 secret（读取本机登录态，明文不落盘/不回显） ==="
 ./export_token.sh
 
-echo "=== [5/5] 注入 163 邮箱 secret（如本次提供了） ==="
+echo "=== [5/5] 注入 QQ 邮箱 secret（如本次提供了） ==="
 if [ -n "${SMTP_USERNAME:-}" ] && [ -n "${SMTP_PASSWORD:-}" ] && [ -n "${MAIL_TO:-}" ]; then
   printf '%s' "$SMTP_USERNAME" | gh secret set SMTP_USERNAME
   printf '%s' "$SMTP_PASSWORD" | gh secret set SMTP_PASSWORD
   printf '%s' "$MAIL_TO"       | gh secret set MAIL_TO
-  echo "163 邮箱 secret 已注入。"
+  echo "QQ 邮箱 secret 已注入。"
 else
-  echo "未提供 163 凭据，请手动设置（三选，均不回显）："
-  echo "  printf '%s' '你的163邮箱'      | gh secret set SMTP_USERNAME --stdin"
-  echo "  printf '%s' '163授权码'        | gh secret set SMTP_PASSWORD --stdin"
-  echo "  printf '%s' '接收邮箱(可同号)' | gh secret set MAIL_TO --stdin"
+  echo "未提供 QQ 邮箱凭据，请手动设置（三选，均不回显）："
+  echo "  printf '%s' '你的QQ邮箱@qq.com' | gh secret set SMTP_USERNAME"
+  echo "  printf '%s' 'QQ授权码'          | gh secret set SMTP_PASSWORD"
+  echo "  printf '%s' '接收邮箱(可同号)'  | gh secret set MAIL_TO"
 fi
 
 echo
@@ -64,3 +64,4 @@ echo "=== 完成 ==="
 echo "请在仓库 Settings → Actions → General 确认工作流已启用（默认开启）。"
 echo "可在 Actions 页面点 'Run workflow' 手动验证一次；定时为每天 10:00（北京，UTC 02:00）。"
 echo "注意：token 由本机登录态派生，客户端重新登录/登出后会失效；届时重跑 './export_token.sh' 重新注入即可。"
+echo "QQ 邮箱授权码获取：QQ 邮箱网页版 → 设置 → 账户 → 开启 IMAP/SMTP 服务 → 短信验证后获取（非 QQ 密码）。"
