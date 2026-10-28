@@ -5,8 +5,12 @@ name: Buddy 加油站每日签到
 # GitHub 的 cron 使用 UTC，东八区 +8h ⇒ 02:00 UTC = 10:00 CST。
 # ─────────────────────────────────────────────────────────────────────────────
 on:
+  # 冗余 cron：GitHub 对低频私有仓库的 schedule 会大幅延迟，多设几个时间点
+  # （均为北京时间 10:00 / 10:30 / 11:00）提升准点率；脚本幂等，重复运行不会多领积分。
   schedule:
     - cron: '0 2 * * *'
+    - cron: '30 2 * * *'
+    - cron: '0 3 * * *'
   workflow_dispatch: {}
 
 permissions:
@@ -65,9 +69,12 @@ jobs:
             out("report", o.report||"");
           ' >> "$GITHUB_OUTPUT"
 
-      # 始终发送 QQ 邮箱通知（含失败告警）；签到与猫猫分两节展示，清晰可辨。
+      # 发送 QQ 邮箱通知（含失败告警）；签到与猫猫分两节展示，清晰可辨。
+      # 去重：定时运行仅当「首次成功领取(CLAIMED)或异常」才发信，已签过(ALREADY)不重复发；
+      #       手动触发(workflow_dispatch)无论何种结论都发信，便于验证。
       - name: 发送 QQ 邮箱通知
-        if: always()
+        if: >-
+          ${{ always() && (github.event_name == 'workflow_dispatch' || steps.parse.outputs.checkin_result != 'ALREADY') }}
         continue-on-error: true
         uses: dawidd6/action-send-mail@v3
         with:
