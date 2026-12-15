@@ -43,6 +43,30 @@
 
 ## 快速开始（推荐：GitHub Actions 云端）
 
+### 0. 交给 AI 一键部署（可选）
+
+把下面这段直接发给**有本机终端权限**的 AI（Claude Code / Codex / DeepSeek Harness 等），它会照着 README
+完成建仓、导出凭据、写 Secrets，并先跑一次只读巡检：
+
+> 帮我部署 https://github.com/Bring5/buddy-checkin ：
+> 1) 克隆到本地并复制成**我自己的** GitHub 仓库（不要直接 fork 到我的账号下使用别人仓库的 workflow）；
+> 2) 确认我本机 WorkBuddy 桌面端已登录，运行 `node buddy_checkin.js --doctor` 自检；
+> 3) 运行本机导出脚本（Windows 用 `export_token.ps1`，macOS / Linux 用 `export_token.sh`），把
+>    `WORKBUDDY_TOKEN` 等 5 个 Secret 写入我的新仓库；
+> 4) 按 README「配置邮件通知」写入 `SMTP_USERNAME` / `SMTP_PASSWORD` / `MAIL_TO`（我会提供 QQ 邮箱 SMTP 授权码）；
+> 5) 运行 `gh workflow run buddy-daily.yml -f dry_run=true` 做一次只读巡检，并把结果贴给我。遇到问题按「常见问题」排查。
+
+前置条件（缺一不可）：
+
+| 条件 | 说明 |
+| --- | --- |
+| WorkBuddy 桌面端已登录 | token 只存在于客户端本地登录态，必须在本机导出 |
+| AI 能执行本机命令 | 纯聊天窗口里的 AI 只能给步骤，没法替你跑脚本、写 Secret |
+| GitHub 账号（自己的仓库） | 需要仓库写权限来配置 Secrets；**Secrets 不能跨仓库共享**，请用你自己的仓库 |
+| QQ 邮箱 SMTP 授权码 | 邮箱「设置 → 账户 → 开启 SMTP」后生成，不是 QQ 登录密码 |
+
+> 多人共用同一份 Secrets 会互相覆盖凭据，也会让日报邮箱串号；每个人用自己的仓库最省事。
+
 ### 1. 建仓库
 
 Fork 本仓库，或把它复制到你自己的仓库（私有/公开都可以）。
@@ -229,6 +253,17 @@ schtasks /create /tn "WorkBuddy签到" /tr "cmd /c node E:\path\to\buddy-checkin
 **Q：签到/旅行接口变了？**
 接口是逆向桌面端得到的，版本升级后可能变化。先跑 `--status` 看看返回，再对照 `raw` 字段排查；
 欢迎提 Issue / PR。
+
+**Q：别人也能直接用这个项目吗？**
+可以，仓库是 MIT 公开的，但「直接拿别人的仓库地址开跑」不行——每个人必须：
+① 用自己的 WorkBuddy 登录态导出自己的 token；② 复制/克隆成**自己的** GitHub 仓库并写入自己的 Secrets；
+③ 用自己的邮箱接收日报。原因是 Secrets 不跨仓库共享，共用凭据也会互相覆盖。
+有本机终端权限的 AI 可以按上面「0. 交给 AI 一键部署」的提示词全自动完成。
+
+**Q：这个项目能一直用吗？**
+取决于 WorkBuddy 活动本身：当前「Buddy 加油站」活动 `end_time` 为 2026-12-31 23:59:59，活动结束后签到接口会返回
+`INACTIVE`（脚本会如实报告，不会误报成功）；接口是逆向的，客户端大版本升级后也可能变化。另外打卡 token
+有效期约 45 天，到期前脚本会提醒，重跑一次导出脚本即可续期。
 
 ## 安全与隐私
 
