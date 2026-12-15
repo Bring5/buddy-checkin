@@ -165,7 +165,7 @@ function buildReport(data, loadError) {
     '',
     `- **打卡**：${checkinLabel}${typeof checkin.streak_days === 'number' ? `，连续 ${checkin.streak_days} 天` : ''}`,
     `- **今日积分**：${checkin.today_credit !== undefined ? `+${creditText(checkin.today_credit)}` : '—'}`,
-    `- **累计积分**：${creditText(checkin.total_credits)}`,
+    `- **活动累计积分**：${creditText(checkin.total_credits)}（签到累计发放，非账户余额）`,
     `- **猫猫旅行**：${travelLabel}${travelNote}${travelState ? `（state=${travelState}）` : ''}`,
     `- **运行模式**：${data.mode === 'cloud' ? 'GitHub Actions（云端 token）' : data.mode === 'local' ? '本机（Electron 解密登录态）' : '未知'}`,
     `- **脚本版本**：${data.script_version || 'unknown'}（schema ${data.schema || '—'}）`,
@@ -180,7 +180,7 @@ function buildReport(data, loadError) {
   line('打卡', checkinLabel);
   line('今日积分', checkin.today_credit !== undefined ? `+${creditText(checkin.today_credit)}` : undefined);
   line('连续天数', checkin.streak_days !== undefined ? `${checkin.streak_days} 天` : undefined);
-  line('累计积分', creditText(checkin.total_credits));
+  line('活动累计积分', creditText(checkin.total_credits));
   line('猫猫旅行', travelLabel);
   line('登录态', token.exp ? `${token.expires_in_days} 天后到期（${token.exp}）` : undefined);
   line('模式', data.mode);

@@ -685,7 +685,7 @@ function alreadyReport(status, via) {
   const inner = [];
   if (todayCredit !== null && todayCredit !== undefined) inner.push('今日 +' + fmtCredit(todayCredit));
   if (streakDays !== null && streakDays !== undefined) inner.push('连续 ' + streakDays + ' 天');
-  if (totalCredits !== null && totalCredits !== undefined) inner.push('累计 ' + fmtCredit(totalCredits) + ' 积分');
+  if (totalCredits !== null && totalCredits !== undefined) inner.push('活动累计 ' + fmtCredit(totalCredits) + ' 积分');
   const prefix = via || '今日已签过';
   const report = inner.length ? prefix + '（' + inner.join('，') + '）' : prefix;
   return { result: 'ALREADY', report, today_credit: todayCredit,
@@ -1095,7 +1095,7 @@ async function runStatus() {
   const ok = (statusCode >= 200 && statusCode < 300);
   const report = ok
     ? ('只读巡检：今日' + (signed ? '已签到' : '尚未签到')
-      + '（连续 ' + asInt(checkin.streak_days) + ' 天，累计 ' + asInt(checkin.total_credits) + ' 积分）；本次未做任何领取')
+      + '（连续 ' + asInt(checkin.streak_days) + ' 天，累计 ' + asInt(checkin.total_credits) + ' 积分（活动发放累计，非账户余额）；本次未做任何领取')
     : ('只读巡检：签到状态查询失败（' + httpLabel(statusCode) + '）');
   return {
     mode: transport.mode,

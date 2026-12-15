@@ -136,7 +136,7 @@ schtasks /create /tn "WorkBuddy签到" /tr "cmd /c node E:\path\to\buddy-checkin
   "day_signed_in": true,
   "claimed_by_job": false,
   "checkin_result": "ALREADY",
-  "report": "今日已签过（今日 +100，连续 54 天，累计 5400 积分）；Buddy 旅行中（咖啡馆）",
+  "report": "今日已签过（今日 +100，连续 54 天，活动累计 5400 积分（签到累计发放））；Buddy 旅行中（咖啡馆）",
   "checkin": { "active": true, "today_checked_in": true, "today_credit": 100, "streak_days": 54, "total_credits": 5400 },
   "travel": { "result": "OK", "state": "out" },
   "needs_attention": false,
@@ -157,6 +157,10 @@ schtasks /create /tn "WorkBuddy签到" /tr "cmd /c node E:\path\to\buddy-checkin
 | `alerts` | 人类可读的告警列表（会进日报） |
 | `token` | token 过期信息（`expired` 为 true 时必须重新导出） |
 | `raw` | 接口原始响应（已脱敏），排障用，不参与通知 |
+
+> ⚠️ `checkin.total_credits` 是「Buddy 加油站」活动内**累计签到发放**的积分（例如连续 54 天 ≈ 5400），
+> **不是账户里可用的积分余额**。签到接口只告诉我们「累计发了多少」，不暴露余额；
+> 真实可用余额请在客户端/控制台查看（签到积分会被实际使用消耗掉）。
 
 退出码：`0` 成功（含今日已领）；`1` 失败或需要处理 → 便于本机 cron/计划任务感知。
 
@@ -198,6 +202,11 @@ schtasks /create /tn "WorkBuddy签到" /tr "cmd /c node E:\path\to\buddy-checkin
 **Q：邮件里说「今日积分已被领取」，是不是没跑成功？**
 不是。签到接口是幂等的；`ALREADY` 表示当天更早的时候（比如上一次定时、或你自己在客户端点了签到）
 已经领过，今天的任务目标已经达成。三次 cron 互为兜底时，后两次通常都是 `ALREADY`。
+
+**Q：日报说「活动累计积分 5400」，为什么我账号里没有 5400？**
+两个概念：`total_credits` 是活动**累计发放**（每天 +100，54 天就是 5400），用来表示「你一共领到过多少」；
+账户里显示的是**当前可用余额** = 累计发放 − 已经消耗的部分。签到接口没有余额字段，
+所以脚本只汇报累计发放，余额请以客户端/控制台为准。
 
 **Q：为什么以前「每天看起来都成功」，但 12 月 4 号之后没邮件了？**
 老版本工作流在结果为 `ALREADY` 时**静默跳过邮件**，同时脚本步骤是 `continue-on-error`，
