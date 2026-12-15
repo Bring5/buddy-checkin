@@ -16,8 +16,10 @@
 # 需要配置的仓库 Secrets：
 #   WORKBUDDY_TOKEN / WORKBUDDY_UID / WORKBUDDY_ENDPOINT / WORKBUDDY_ENTERPRISE_ID /
 #   WORKBUDDY_DOMAIN              —— 打卡凭据（本机运行 export_token 脚本生成）
-#   SMTP_USERNAME / SMTP_PASSWORD / MAIL_TO  —— QQ 邮箱通知（服务器端已鉴权）
+#   SMTP_USERNAME / SMTP_PASSWORD / MAIL_TO  —— 邮箱通知（可选；不配置则自动跳过）
 #   NOTIFY_WEBHOOK（可选）        —— 自定义 webhook，POST 一个 JSON（见 README）
+# 可选仓库变量：
+#   NOTIFY_EMAIL=false            —— 即使配了 SMTP 也强制关闭邮件通知
 name: Buddy 每日签到
 
 on:
@@ -53,6 +55,12 @@ jobs:
       WORKBUDDY_ENDPOINT: ${{ secrets.WORKBUDDY_ENDPOINT }}
       WORKBUDDY_ENTERPRISE_ID: ${{ secrets.WORKBUDDY_ENTERPRISE_ID }}
       WORKBUDDY_DOMAIN: ${{ secrets.WORKBUDDY_DOMAIN }}
+      # 通知相关：放在 job 级别，便于在 steps.if 里直接判断「是否配置了邮件」
+      SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      MAIL_TO: ${{ secrets.MAIL_TO }}
+      NOTIFY_EMAIL: ${{ vars.NOTIFY_EMAIL }}
+      NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
     steps:
       - name: 检出仓库
         uses: actions/checkout@v4
@@ -85,6 +93,24 @@ jobs:
         if: always()
         run: node scripts/report.mjs result.json
 
+      - name: 通知配置检查（可选通知）
+        if: always()
+        run: |
+          if [ -n "${SMTP_USERNAME}" ] && [ -n "${SMTP_PASSWORD}" ] && [ -n "${MAIL_TO}" ]; then
+            if [ "${NOTIFY_EMAIL}" = "false" ] || [ "${NOTIFY_EMAIL}" = "0" ]; then
+              echo "::notice::已配置 SMTP，但仓库变量 NOTIFY_EMAIL=${NOTIFY_EMAIL}，本次不发邮件"
+            else
+              echo "已配置邮件通知：${MAIL_TO}"
+            fi
+          else
+            echo "::notice::未配置 SMTP_USERNAME / SMTP_PASSWORD / MAIL_TO，本次跳过邮件通知（签到不受影响）"
+          fi
+          if [ -n "${NOTIFY_WEBHOOK:-}" ]; then
+            echo "已配置自定义 webhook"
+          else
+            echo "未配置自定义 webhook，跳过"
+          fi
+
       - name: 上传原始结果
         if: always()
         uses: actions/upload-artifact@v4
@@ -96,19 +122,26 @@ jobs:
 
       - name: 发送每日邮件
         id: mail
-        # 每天只发一封：只让「17:00 UTC 那次（北京时间 01:00）」发日报；
-        # 另外两个兜底 cron 只在「今天确实没签上」时才补发，避免一天三封邮件。
-        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 17 * * *' || steps.report.outputs.day_signed_in != 'true')
+        # 邮件是可选通知：① 未配置 SMTP Secrets 时自动跳过；② 仓库变量 NOTIFY_EMAIL=false 时强制关闭；
+        # ③ 每天只发一封（只让 17:00 UTC 那次发日报，兜底 cron 仅当天没签上时补发）。
+        if: >-
+          always()
+          && env.SMTP_USERNAME != ''
+          && env.SMTP_PASSWORD != ''
+          && env.MAIL_TO != ''
+          && env.NOTIFY_EMAIL != 'false'
+          && env.NOTIFY_EMAIL != '0'
+          && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 17 * * *' || steps.report.outputs.day_signed_in != 'true')
         continue-on-error: true
         uses: dawidd6/action-send-mail@v3
         with:
           server_address: smtp.qq.com
           server_port: 465
           secure: true
-          username: ${{ secrets.SMTP_USERNAME }}
-          password: ${{ secrets.SMTP_PASSWORD }}
-          to: ${{ secrets.MAIL_TO }}
-          from: ${{ secrets.SMTP_USERNAME }}
+          username: ${{ env.SMTP_USERNAME }}
+          password: ${{ env.SMTP_PASSWORD }}
+          to: ${{ env.MAIL_TO }}
+          from: ${{ env.SMTP_USERNAME }}
           subject: ${{ steps.report.outputs.mail_subject }}
           convert_markdown: true
           body: ${{ steps.report.outputs.mail_markdown }}

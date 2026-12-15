@@ -59,7 +59,7 @@ if (process.env.WORKBUDDY_TOKEN) {
 }
 
 // ---------- 常量 ----------
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const SCHEMA = 1;                 // 输出 JSON 的 schema 版本（向后兼容只在主版本变更）
 const TOKEN_EXPIRY_WARN_DAYS = 7; // token 剩余有效天数低于此值即提醒刷新
 const TOKEN_EXPIRY_ALERT_DAYS = 3; // 低于此值视为需要处理（邮件告警/任务标红）

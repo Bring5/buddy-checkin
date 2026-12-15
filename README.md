@@ -92,7 +92,11 @@ Fork 本仓库，或把它复制到你自己的仓库（私有/公开都可以�
 `WORKBUDDY_ENTERPRISE_ID`、`WORKBUDDY_DOMAIN`。
 **token 明文只在内存和管道里流转，不落盘、不回显、不进日志。**
 
-### 3. 配置邮件通知
+### 3. 配置邮件通知（可选）
+
+**邮件是可选的**：不配置这一步，签到照常运行，只是不发日报（workflow 会自动跳过邮件步骤，并在
+「通知配置检查」里说明原因）。想换成企业微信 / 飞书 / Telegram 等推送，可直接配置
+`NOTIFY_WEBHOOK`（见「通知」一节）。
 
 邮件用 [dawidd6/action-send-mail](https://github.com/dawidd6/action-send-mail) 通过 QQ 邮箱 SMTP 发送，
 需要三个 Secret（QQ 邮箱网页版 → 设置 → 账户 → 开启 IMAP/SMTP → 短信验证后获得**授权码**，不是登录密码）：
@@ -105,6 +109,9 @@ Fork 本仓库，或把它复制到你自己的仓库（私有/公开都可以�
 
 > 想用别的邮箱服务？改 `.github/workflows/buddy-daily.yml` 里 `发送每日邮件` 步骤的
 > `server_address / server_port / secure` 即可（163 邮箱用法相同，填授权码）。
+
+> 想暂时不发邮件但保留配置？在仓库 **Settings → Secrets and variables → Actions → Variables** 里加一个
+> `NOTIFY_EMAIL=false`，邮件步骤就会被强制跳过；删掉该变量即恢复。
 
 ### 4. 先只读巡检，再放开
 
@@ -191,9 +198,12 @@ schtasks /create /tn "WorkBuddy签到" /tr "cmd /c node E:\path\to\buddy-checkin
 
 ## 通知
 
-* **邮件（默认）**：每次运行都发一封日报（表格 + 告警 + 脚本结论），失败也会发；job 只在
-  「今日签到未确认成功」时标红。
-* **只发异常**（可选）：把工作流里 `发送每日邮件` 步骤的 `if: always()` 改成
+* **通知是可选的**：三个通知渠道（邮件 / webhook / Actions 摘要）相互独立，任意组合都可以；
+  一个都不配也完全不影响签到，任务照常跑、结果照常写进 Actions 摘要与 Artifact。
+* **邮件（可选，默认开启）**：配置 `SMTP_USERNAME` / `SMTP_PASSWORD` / `MAIL_TO` 后，每次运行都发一封
+  日报（表格 + 告警 + 脚本结论），失败也会发；未配置时该步骤自动跳过并在日志里说明。
+  想临时关闭但保留配置：加仓库变量 `NOTIFY_EMAIL=false`。
+* **只发异常**（可选）：把工作流里 `发送每日邮件` 步骤的 `if:` 改成
 
   ```yaml
   if: ${{ always() && (steps.report.outputs.needs_attention == 'true' || steps.report.outputs.day_signed_in != 'true') }}
@@ -219,7 +229,7 @@ schtasks /create /tn "WorkBuddy签到" /tr "cmd /c node E:\path\to\buddy-checkin
 | `WORKBUDDY_ENDPOINT` | 建议 | 默认 `https://copilot.tencent.com` |
 | `WORKBUDDY_ENTERPRISE_ID` | 建议 | 企业/团队 ID（同上） |
 | `WORKBUDDY_DOMAIN` | 建议 | 客户端域名（同上） |
-| `SMTP_USERNAME` / `SMTP_PASSWORD` / `MAIL_TO` | 建议 | QQ 邮箱通知 |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` / `MAIL_TO` | 可选 | QQ 邮箱通知（不配则跳过发邮件） |
 | `NOTIFY_WEBHOOK` | 可选 | 自定义 webhook |
 
 ## 常见问题
@@ -245,6 +255,13 @@ schtasks /create /tn "WorkBuddy签到" /tr "cmd /c node E:\path\to\buddy-checkin
 **Q：日报提示「token 剩余 N 天」/「token 已过期」怎么办？**
 在本机重跑一次 `export_token.ps1`（或 `.sh`）即可：它会重新解密登录态并覆盖 5 个 Secret。
 桌面端保持登录最长有效；若客户端重新登录过，请立即重跑一次。
+
+**Q：我不想收邮件，可以完全不要通知吗？**
+可以。邮件本来就是可选项：
+- 不配置 `SMTP_USERNAME` / `SMTP_PASSWORD` / `MAIL_TO`，邮件步骤会自动跳过（签到照常）；
+- 已配置但想临时静音：加仓库变量 `NOTIFY_EMAIL=false`；
+- 想换成企业微信 / 飞书 / Telegram 等：配 `NOTIFY_WEBHOOK`，并按目标格式改一下 `推送自定义通知` 步骤。
+不管要不要通知，每次运行的结果都会写进 Actions Summary 和 Artifact，永久可查。
 
 **Q：`--doctor` / 本机 `--status` 报 `NO_SESSION`？**
 说明本机没有可读的 WorkBuddy 登录态：确认桌面端已安装并登录，且脚本探测到了正确的客户端

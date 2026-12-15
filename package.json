@@ -1,6 +1,6 @@
 {
   "name": "buddy-checkin",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "WorkBuddy「Buddy 加油站」每日签到与猫猫旅行自动化（云端 GitHub Actions / 本机均可）",
   "private": true,
   "license": "MIT",
