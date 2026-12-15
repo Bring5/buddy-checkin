@@ -18,6 +18,7 @@
   },
   "scripts": {
     "checkin": "node buddy_checkin.js",
+    "help": "node buddy_checkin.js --help",
     "status": "node buddy_checkin.js --status",
     "doctor": "node buddy_checkin.js --doctor",
     "version": "node buddy_checkin.js --version",

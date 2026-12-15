@@ -103,6 +103,7 @@ node buddy_checkin.js --status   # 只读巡检（不领取）
 node buddy_checkin.js            # 正式执行：签到 + 猫猫旅行，输出一行 JSON
 node buddy_checkin.js --doctor   # 离线自检：凭据格式 / 运行时能力，不联网
 node buddy_checkin.js --version  # 版本
+node buddy_checkin.js --help     # 查看全部命令、选项与退出码
 ```
 
 脚本会自动探测 WorkBuddy 二进制并以 `ELECTRON_RUN_AS_NODE=1` 重启自己来完成解密，无需手动指定路径
@@ -242,7 +243,8 @@ schtasks /create /tn "WorkBuddy签到" /tr "cmd /c node E:\path\to\buddy-checkin
 * **1.1.0** — 通知不再静默（每次运行都发日报，失败 job 标红）；`result.json` 永远可解析；
   新增 `scripts/report.mjs`、Actions Summary、Artifact、自定义 webhook；新增
   `--status` 只读巡检与 `dry_run` 输入；运行时探测重写（Windows 支持 `versions/<ver>/` 安装形态）；
-  token 过期看护（≤7 天提醒 / ≤3 天告警）；新增 `--runtime-path`、`--version`。
+  token 过期看护（≤7 天提醒 / ≤3 天告警）；新增 `--runtime-path`、`--version`、`--help`；
+  补充 CHANGELOG、EditorConfig、Dependabot、Issue/PR 模板与单元测试。详见 [CHANGELOG.md](CHANGELOG.md)。
 * **1.0.x** — 云端 Actions 初版：本机导出 token + 定时签到 + QQ 邮箱通知。
 
 ## 许可

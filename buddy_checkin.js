@@ -78,6 +78,32 @@ const AUTH_HELPER_TIMEOUT = 10.0;
 const AUTH_OUTPUT_LIMIT = 65536;
 const DEFAULT_BUDGET_SECONDS = 420.0;
 
+const HELP = [
+  '用法: node buddy_checkin.js [命令]',
+  '',
+  '命令:',
+  '  run              默认。签到 + 领取/派发猫猫旅行，输出一行 JSON',
+  '  --status         只读巡检：只查询今日签到状态，不做任何领取',
+  '  --doctor         本机环境自检（运行时、登录态、解密链路）',
+  '  --export-token   导出打卡凭据 JSON（含敏感信息，仅供写入 CI Secrets）',
+  '  --runtime-path   只探测 WorkBuddy 运行时路径（不含凭据）',
+  '  --version        打印脚本版本',
+  '  --help, -h       打印本帮助',
+  '',
+  '运行模式:',
+  '  本机模式  读取本机 WorkBuddy 桌面端的加密登录态（需已登录）',
+  '  云端模式  设置了 WORKBUDDY_TOKEN 等环境变量后在 CI 里运行，不依赖桌面端',
+  '',
+  '环境变量:',
+  '  WORKBUDDY_TOKEN / WORKBUDDY_UID / WORKBUDDY_ENDPOINT /',
+  '  WORKBUDDY_ENTERPRISE_ID / WORKBUDDY_DOMAIN   打卡凭据（云端模式必填 TOKEN/UID）',
+  '  WORKBUDDY_BUDGET_SECONDS                     单次运行时间预算，默认 420 秒',
+  '  WORKBUDDY_EXE                                手动指定 WorkBuddy 运行时路径',
+  '',
+  '退出码: 0 成功（含「今日已领」）；1 失败或需要人工处理',
+  '文档: https://github.com/Bring5/buddy-checkin',
+].join('\n');
+
 const AUTH_REASONS = {
   INVALID_FORMAT: '登录凭据格式无效，请检查凭据来源和客户端版本',
   UNSUPPORTED_ENVELOPE: '尚不支持此加密凭据格式，请更新脚本',
@@ -470,7 +496,7 @@ function ensureElectronRuntime() {
   if (process.env.WB_BUDDY_REEXEC) return false;       // 已重启过，避免死循环
   if (process.env.WORKBUDDY_TOKEN) return false;       // 云端模式用注入 token，不需要本机解密
   // 纯信息输出，无需（也不需要能启动）桌面端运行时
-  if (process.argv[2] === '--version' || process.argv[2] === '--runtime-path') return false;
+  if (['--version', '--runtime-path', '--help', '-h', 'help'].includes(process.argv[2])) return false;
 
   let exe = null;
   try { exe = findWorkbuddyRuntime(); } catch (_) { exe = null; }
@@ -1140,6 +1166,10 @@ async function main() {
   let out;
   let exportMode = false;
   try {
+    if (action === '--help' || action === '-h' || action === 'help') {
+      process.stdout.write(HELP + '\n');
+      return 0;
+    }
     if (action === '--doctor') out = runDoctor();
     else if (action === '--export-token') { exportMode = true; out = runExportToken(); }
     else if (action === '--status') out = await runStatus();
