@@ -100,7 +100,7 @@ jobs:
         # 另外两个兜底 cron 只在「今天确实没签上」时才补发，避免一天三封邮件。
         if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 17 * * *' || steps.report.outputs.day_signed_in != 'true')
         continue-on-error: true
-        uses: dawidd6/action-send-mail@v3
+        uses: dawidd6/action-send-mail@v24
         with:
           server_address: smtp.qq.com
           server_port: 465
