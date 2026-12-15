@@ -10,6 +10,8 @@
 #   3) 解析逻辑收敛到 scripts/report.mjs（可在本机跑、可单测），并写
 #      $GITHUB_STEP_SUMMARY / $GITHUB_OUTPUT / 可选自定义 webhook。
 #   4) 只读巡检：workflow_dispatch 时输入 dry_run=true 跑 `--status`（不领取）。
+#   5) 一天只发一封日报：邮件/自定义通知只由 17:00 UTC（北京 01:00）那次发送，
+#      另外两次兜底 cron 仅在「当天没签上」时补发，避免一天三封。
 #
 # 需要配置的仓库 Secrets：
 #   WORKBUDDY_TOKEN / WORKBUDDY_UID / WORKBUDDY_ENDPOINT / WORKBUDDY_ENTERPRISE_ID /
@@ -94,7 +96,9 @@ jobs:
 
       - name: 发送每日邮件
         id: mail
-        if: always()
+        # 每天只发一封：只让「17:00 UTC 那次（北京时间 01:00）」发日报；
+        # 另外两个兜底 cron 只在「今天确实没签上」时才补发，避免一天三封邮件。
+        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 17 * * *' || steps.report.outputs.day_signed_in != 'true')
         continue-on-error: true
         uses: dawidd6/action-send-mail@v3
         with:
@@ -111,7 +115,7 @@ jobs:
           attachments: result.json
 
       - name: 推送自定义通知（可选）
-        if: always()
+        if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 17 * * *' || steps.report.outputs.day_signed_in != 'true')
         continue-on-error: true
         env:
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
