@@ -1,77 +1,238 @@
-# Buddy 加油站 · GitHub Actions 云端自动签到
+# buddy-checkin · WorkBuddy「Buddy 加油站」每日签到自动化
 
-每天 **10:00（北京时间 = UTC 02:00）** 自动运行一次，在同一次运行中完成 **签到** 与 **派猫猫旅行**，
-并把结果通过 **QQ 邮箱** 推送给你（签到与猫猫分两节展示）。
+让 WorkBuddy 的**每日签到**和**猫猫旅行（Buddy travel）**全自动完成，并把结果可靠地通知到邮箱：
+云端用 GitHub Actions 定时跑，凭据由本机一次性导出的 token 注入，**云端不依赖本机登录态**。
 
-## 目录结构
+> 本仓库源自 [xifanCode/workBuddyIntegral](https://github.com/xifanCode/workBuddyIntegral) 的实现思路，
+> 在其基础上重写为「云端 Actions + 本机零常驻」的独立方案（改动记录见 `git log`）。
 
+## 它能做什么
+
+| 能力 | 说明 |
+| --- | --- |
+| 每日签到 | `POST /v2/billing/meter/daily-checkin`，幂等；已被领取时如实报告「今日已领」 |
+| 猫猫旅行 | 领取已到家的旅行奖励 → 视情况派新一趟；旅行段失败绝不影响签到结论 |
+| 云端运行 | GitHub Actions 定时（北京时间 01:00 / 01:30 / 02:00 三次兜底），无需本机开机 |
+| 本机运行 | 一条命令在本机跑（Windows / macOS / Linux），可挂任务计划 / launchd / cron |
+| 可靠通知 | 每次运行都发一封日报（可选只发异常）；失败时 job 变红，杜绝「看起来天天成功、其实没跑」 |
+| Token 看护 | 自动解析 token 过期时间，剩余 ≤7 天提醒、≤3 天告警，避免静默失效 |
+| 只读巡检 | `--status` 只查状态不领取，配合 `workflow_dispatch` 的 `dry_run` 先验证再上线 |
+
+## 工作原理
+
+```text
+本机（一次性）                              云端（每天，无本机登录态）
+┌──────────────────────────┐    Secrets    ┌──────────────────────────────┐
+│ WorkBuddy 桌面端登录态     │ ───────────▶ │ GitHub Actions               │
+│  └─ export_token 脚本解密  │ token/uid/... │  └─ node buddy_checkin.js    │
+└──────────────────────────┘               │      ├─ 签到 / 猫猫旅行        │
+                                           │      └─ scripts/report.mjs   │
+                                           │           └─ 邮件 / webhook  │
+                                           └──────────────────────────────┘
 ```
-.github/workflows/buddy-daily.yml   # 定时任务 + 云端运行 + QQ 邮件
-buddy_checkin.js                    # 签到/派猫核心脚本（云端 token 模式 + 本机导出模式）
-export_token.sh                     # 本机刷新：读取登录态→导出 token→注入仓库 secret
-setup.sh                            # 一键部署：建仓库、推送、注入 secret
-```
 
-## 设计要点（满足原始约束）
+* **为什么本机要跑一次解密？** WorkBuddy 把登录态加密成 `sym-v1` 信封，解密必须用桌面端自带的
+  Electron 二进制里的原生绑定，纯 Node 解不了。所以脚本在本机借助该二进制读取 token，之后
+  就只把 token 交给云端。
+* **token 会过期。** 它是带 `exp` 的 JWT（有效期约一个半月，以日报显示为准）。脚本会算剩余天数并在日报里提醒；
+  过期后重跑一次 `export_token` 即可，不需要改代码。
 
-- **云端无本机登录态**：`buddy_checkin.js` 云端模式只读 `WORKBUDDY_TOKEN/ENDPOINT/UID/ENTERPRISE_ID/DOMAIN` 这 5 个 secret 直接发请求，
-  跳过本地凭据读取与 Electron 重启。
-- **token 不落盘/不回显/不进日志**：本机 `export_token.sh` 用 `gh secret set …`（管道直传，gh 2.x 已移除 `--stdin`）注入，明文只走管道；脚本对所有输出做了脱敏（`redact`）。
-- **解释器不硬编码版本号**：`export_token.sh` 用 `command -v node` 取解释器、动态探测 WorkBuddy 运行时；Actions 用 `setup-node@v4` 仅指定大版本 `20`。
-- **单次运行同时完成签到 + 派猫**；猫猫旅行逻辑内置：**先领已到家的旅行积分 → 再判断是否派新一趟 → 当天已派过自动跳过**。
-- **猫猫失败不影响签到结论**：`success` 仅由签到决定，旅行段整体 `try/catch` 隔离。
-- **接口名以实际请求为准**：全部逆向自桌面端并在本地实跑验证，无网上流传旧名。
+## 快速开始（推荐：GitHub Actions 云端）
 
-## 你需要做的（交互两步 + 三个 secret）
+### 1. 建仓库
 
-> 以下命令在 **普通 PowerShell / CMD**（不是本聊天环境）里执行，因为 `gh auth login` 需要浏览器授权。
+Fork 本仓库，或把它复制到你自己的仓库（私有/公开都可以）。
 
-### 1. 安装并登录 GitHub CLI
+### 2. 本机准备（只需要几分钟）
+
+1. 安装并**登录** WorkBuddy 桌面端；
+2. 安装 [Node.js 18+](https://nodejs.org/) 和 [GitHub CLI](https://cli.github.com/)，执行 `gh auth login`；
+3. 在本仓库根目录运行凭据导出脚本：
 
 ```powershell
-winget install --id GitHub.cli      # 若没有 winget，可用 scoop install gh
-gh auth login                       # 选 GitHub.com / HTTPS，按提示浏览器授权
+# Windows（PowerShell）
+.\export_token.ps1
 ```
 
-### 2. 运行一键部署
+```bash
+# macOS / Linux / Windows Git Bash
+./export_token.sh
+```
 
-在本仓库根目录打开终端，执行：
+脚本会自动探测 WorkBuddy 安装路径（也可用环境变量 `WORKBUDDY_EXE` 指定），读取登录态并写入
+5 个仓库 Secret：`WORKBUDDY_TOKEN`、`WORKBUDDY_UID`、`WORKBUDDY_ENDPOINT`、
+`WORKBUDDY_ENTERPRISE_ID`、`WORKBUDDY_DOMAIN`。
+**token 明文只在内存和管道里流转，不落盘、不回显、不进日志。**
+
+### 3. 配置邮件通知
+
+邮件用 [dawidd6/action-send-mail](https://github.com/dawidd6/action-send-mail) 通过 QQ 邮箱 SMTP 发送，
+需要三个 Secret（QQ 邮箱网页版 → 设置 → 账户 → 开启 IMAP/SMTP → 短信验证后获得**授权码**，不是登录密码）：
 
 ```powershell
-# 若这次就提供 QQ 邮箱凭据（MAIL_TO 可同 SMTP_USERNAME）：
-$env:SMTP_USERNAME="你的QQ邮箱@qq.com"
-$env:SMTP_PASSWORD="QQ邮箱授权码(非登录密码)"
-$env:MAIL_TO="接收邮箱@qq.com"
-bash setup.sh
-
-# 或先不提供 QQ 凭据，跑完后再手动设：
-bash setup.sh
+"你的QQ邮箱@qq.com" | gh secret set SMTP_USERNAME
+"QQ邮箱授权码"       | gh secret set SMTP_PASSWORD
+"接收通知的邮箱"     | gh secret set MAIL_TO
 ```
 
-脚本会自动：`git init/commit` → 创建私有仓库并推送 → 运行 `export_token.sh` 注入 token 类 secret →（若提供）注入 QQ 邮箱 secret。
+> 想用别的邮箱服务？改 `.github/workflows/buddy-daily.yml` 里 `发送每日邮件` 步骤的
+> `server_address / server_port / secure` 即可（163 邮箱用法相同，填授权码）。
 
-### 3. 若未在第 2 步提供 QQ 凭据，手动补三个 secret
+### 4. 先只读巡检，再放开
+
+Actions 页面 → `Buddy 每日签到` → **Run workflow**，勾选 `dry_run` 跑一次：
+只查询状态、不领取，用来确认 Secrets 和网络都通。看到绿色且有日报后再让它每天定时跑。
+
+也可以用命令行触发：
+
+```bash
+gh workflow run buddy-daily.yml -f dry_run=true
+gh run watch
+```
+
+## 本机运行（可选）
+
+不想用 GitHub Actions，也可以让本机每天自己跑（需要本机常开、桌面端保持登录）：
+
+```bash
+node buddy_checkin.js --status   # 只读巡检（不领取）
+node buddy_checkin.js            # 正式执行：签到 + 猫猫旅行，输出一行 JSON
+node buddy_checkin.js --doctor   # 离线自检：凭据格式 / 运行时能力，不联网
+node buddy_checkin.js --version  # 版本
+```
+
+脚本会自动探测 WorkBuddy 二进制并以 `ELECTRON_RUN_AS_NODE=1` 重启自己来完成解密，无需手动指定路径
+（找不到时用 `WORKBUDDY_EXE` 指定）。
+
+<details>
+<summary>挂到系统定时任务（示例）</summary>
 
 ```powershell
-printf '%s' '你的QQ邮箱@qq.com' | gh secret set SMTP_USERNAME
-printf '%s' 'QQ邮箱授权码'       | gh secret set SMTP_PASSWORD
-printf '%s' '接收邮箱@qq.com'    | gh secret set MAIL_TO
+# Windows：每天 09:00 运行，把 JSON 追加进日志
+schtasks /create /tn "WorkBuddy签到" /tr "cmd /c node E:\path\to\buddy-checkin\buddy_checkin.js >> %USERPROFILE%\workbuddy-checkin.log 2>&1" /sc daily /st 09:00
 ```
 
-> **QQ 邮箱「授权码」获取方式**：登录 QQ 邮箱网页版 → **设置** → **账户** → 找到
-> 「POP3/IMAP/SMTP/Exchange/CardDAV/CalDAV 服务」→ 开启 **IMAP/SMTP 服务**，按提示发短信验证后即可生成授权码。
-> 该授权码**不是 QQ 密码**，也不能直接当作登录密码使用。
-> 注意：QQ 邮箱要求发信 `from` 与登录邮箱一致（本方案已默认如此，SMTP_USERNAME 即 from）。
+```bash
+# macOS / Linux：crontab -e
+10 9 * * * cd /path/to/buddy-checkin && /usr/bin/env node buddy_checkin.js >> ~/workbuddy-checkin.log 2>&1
+```
+</details>
 
-## 验证
+## 输出契约
 
-- 进仓库 **Actions** 页面，找到 “Buddy 加油站每日签到”，点 **Run workflow** 手动跑一次。
-- 成功后你的 QQ 邮箱会收到一封分两节的报告（签到结果 / 猫猫旅行状态），附件含脱敏后的原始接口返回。
-- 若邮件进了垃圾箱，请在 QQ 邮箱里把发件人（即你自己的 QQ 邮箱）加为白名单/联系人。
+正常运行时标准输出**一行 JSON**（被 `--status` 时为巡检结果，字段略少），可直接 `jq` 消费：
 
-## 维护
+```json
+{
+  "schema": 1,
+  "script_version": "1.1.0",
+  "timestamp": "2026-12-15T03:40:27.645Z",
+  "mode": "cloud",
+  "success": true,
+  "day_signed_in": true,
+  "claimed_by_job": false,
+  "checkin_result": "ALREADY",
+  "report": "今日已签过（今日 +100，连续 54 天，累计 5400 积分）；Buddy 旅行中（咖啡馆）",
+  "checkin": { "active": true, "today_checked_in": true, "today_credit": 100, "streak_days": 54, "total_credits": 5400 },
+  "travel": { "result": "OK", "state": "out" },
+  "needs_attention": false,
+  "alerts": [],
+  "token": { "exp": "2027-01-11T07:11:37.000Z", "expires_in_days": 27.1, "expired": false },
+  "raw": []
+}
+```
 
-- **token 失效**：token 由本机登录态派生，客户端重新登录/登出后失效。届时重跑 `bash export_token.sh` 重新注入即可。
-  脚本对 `401/403` 会判定 `AUTH_REJECTED` 并在邮件里告警。
-- **时区说明**：GitHub cron 为 UTC，`0 2 * * *` = 北京 10:00。免费版 scheduled run 偶尔延迟数分钟属正常。
-- **邮件步骤不影响领积分**：即使 QQ 邮箱 secret 暂未配置，签到/派猫已先执行，仅邮件通知会失败。
+| 字段 | 含义 |
+| --- | --- |
+| `mode` | `cloud`（注入 token）或 `local`（本机解密登录态） |
+| `success` | 本次运行是否成功（「今日已被领取」也算成功） |
+| `day_signed_in` | **今日签到是否确认完成**（真正的关键指标） |
+| `claimed_by_job` | 今日积分是不是**这次运行**领到的（`false` 且 `day_signed_in=true` 说明早已被领） |
+| `checkin_result` | `CLAIMED` / `ALREADY` / `INACTIVE` / `NETWORK` / `AUTH_REJECTED` / `TOKEN_EXPIRED` / … |
+| `needs_attention` | 是否需要人工看一眼（脚本异常 / 旅行奖励待领取 / token 将过期等） |
+| `alerts` | 人类可读的告警列表（会进日报） |
+| `token` | token 过期信息（`expired` 为 true 时必须重新导出） |
+| `raw` | 接口原始响应（已脱敏），排障用，不参与通知 |
+
+退出码：`0` 成功（含今日已领）；`1` 失败或需要处理 → 便于本机 cron/计划任务感知。
+
+## 通知
+
+* **邮件（默认）**：每次运行都发一封日报（表格 + 告警 + 脚本结论），失败也会发；job 只在
+  「今日签到未确认成功」时标红。
+* **只发异常**（可选）：把工作流里 `发送每日邮件` 步骤的 `if: always()` 改成
+
+  ```yaml
+  if: ${{ always() && (steps.report.outputs.needs_attention == 'true' || steps.report.outputs.day_signed_in != 'true') }}
+  ```
+
+* **自定义 webhook（可选）**：配置 Secret `NOTIFY_WEBHOOK` 后，工作流会 `POST` 一份 JSON：
+
+  ```json
+  {"event":"workbuddy-checkin","date":"2026-12-15","success":true,"day_signed_in":true,
+   "checkin_result":"ALREADY","streak_days":54,"total_credits":5400,"travel_result":"OK",
+   "needs_attention":false,"alerts":[],"title":"[WorkBuddy] 2026-12-15 ☑️ 连续54天","text":"…Markdown 日报…"}
+  ```
+
+  飞书/钉钉/企业微信等需要各自格式的，在 `推送自定义通知（可选）` 步骤里转一下再发即可。
+* **Actions 摘要**：每次运行的 Summary 页面都有日报，历史记录随时可查。
+
+## Secrets 一览
+
+| Secret | 必填 | 用途 |
+| --- | --- | --- |
+| `WORKBUDDY_TOKEN` | ✅ | 签到凭据（`export_token` 注入，有效期约一个半月） |
+| `WORKBUDDY_UID` | ✅ | 用户 ID（同上） |
+| `WORKBUDDY_ENDPOINT` | 建议 | 默认 `https://copilot.tencent.com` |
+| `WORKBUDDY_ENTERPRISE_ID` | 建议 | 企业/团队 ID（同上） |
+| `WORKBUDDY_DOMAIN` | 建议 | 客户端域名（同上） |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` / `MAIL_TO` | 建议 | QQ 邮箱通知 |
+| `NOTIFY_WEBHOOK` | 可选 | 自定义 webhook |
+
+## 常见问题
+
+**Q：邮件里说「今日积分已被领取」，是不是没跑成功？**
+不是。签到接口是幂等的；`ALREADY` 表示当天更早的时候（比如上一次定时、或你自己在客户端点了签到）
+已经领过，今天的任务目标已经达成。三次 cron 互为兜底时，后两次通常都是 `ALREADY`。
+
+**Q：为什么以前「每天看起来都成功」，但 12 月 4 号之后没邮件了？**
+老版本工作流在结果为 `ALREADY` 时**静默跳过邮件**，同时脚本步骤是 `continue-on-error`，
+所以「没跑到 / 报错 / 被跳过」都表现为绿色。1.1.0 起：每次都发日报、失败必红、
+结果文件永远可解析（脚本崩溃也能生成占位日报），并附带 Actions Summary 与 Artifact。
+
+**Q：GitHub 定时任务会准点吗？**
+不会，高峰期可能延迟几十分钟到几小时，偶尔会丢一次。所以工作流排了 3 次 cron，靠签到接口的
+幂等性天然去重；如需更实时可换成自建 runner 或本机任务计划。
+
+**Q：日报提示「token 剩余 N 天」/「token 已过期」怎么办？**
+在本机重跑一次 `export_token.ps1`（或 `.sh`）即可：它会重新解密登录态并覆盖 5 个 Secret。
+桌面端保持登录最长有效；若客户端重新登录过，请立即重跑一次。
+
+**Q：`--doctor` / 本机 `--status` 报 `NO_SESSION`？**
+说明本机没有可读的 WorkBuddy 登录态：确认桌面端已安装并登录，且脚本探测到了正确的客户端
+（`node buddy_checkin.js --runtime-path` 可以查看探测结果，必要时用 `WORKBUDDY_EXE` 指定）。
+
+**Q：签到/旅行接口变了？**
+接口是逆向桌面端得到的，版本升级后可能变化。先跑 `--status` 看看返回，再对照 `raw` 字段排查；
+欢迎提 Issue / PR。
+
+## 安全与隐私
+
+* token 等价于登录凭据：只放在 GitHub Secrets 或本机进程内存里，不要提交进仓库、不要贴到聊天工具。
+* 输出统一脱敏：`raw` 响应体里不会出现 token；脚本日志只记路径与响应体。
+* 紧凑权限：工作流只申请 `contents: read`，不写仓库、不建 release。
+* 撤销：`gh secret delete WORKBUDDY_TOKEN`，并在 WorkBuddy 客户端**退出登录**即可让 token 立刻失效。
+* 发现安全问题请走 [SECURITY.md](SECURITY.md) 里的私下渠道，不要公开 Issue。
+
+## 版本历史
+
+* **1.1.0** — 通知不再静默（每次运行都发日报，失败 job 标红）；`result.json` 永远可解析；
+  新增 `scripts/report.mjs`、Actions Summary、Artifact、自定义 webhook；新增
+  `--status` 只读巡检与 `dry_run` 输入；运行时探测重写（Windows 支持 `versions/<ver>/` 安装形态）；
+  token 过期看护（≤7 天提醒 / ≤3 天告警）；新增 `--runtime-path`、`--version`。
+* **1.0.x** — 云端 Actions 初版：本机导出 token + 定时签到 + QQ 邮箱通知。
+
+## 许可
+
+[MIT](LICENSE)。接口与实现思路参考自 [xifanCode/workBuddyIntegral](https://github.com/xifanCode/workBuddyIntegral)，
+感谢原作者；本项目与 WorkBuddy / 腾讯无关联，仅供个人学习与自动化使用，请遵守相关服务条款。

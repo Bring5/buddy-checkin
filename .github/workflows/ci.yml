@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 20, 22]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: 语法检查 + 解析层测试
+        run: npm test --silent
+
+      - name: CLI 冒烟（不联网、不读登录态）
+        run: node buddy_checkin.js --version
+
+      - name: Shell 脚本语法
+        run: bash -n export_token.sh setup.sh
+
+  workflow-lint:
+    name: 工作流 YAML
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 校验 YAML 可解析
+        run: |
+          python3 - <<'PY'
+          import glob, yaml
+          for f in glob.glob('.github/workflows/*.yml'):
+              with open(f, encoding='utf-8') as fh:
+                  yaml.safe_load(fh)
+              print('ok', f)
+          PY

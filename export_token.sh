@@ -1,87 +1,96 @@
 #!/usr/bin/env bash
 # ============================================================================
-# WorkBuddy「Buddy 加油站」本地 token 刷新脚本（仅在本机、且已登录客户端时运行）
+# WorkBuddy 登录态 → GitHub Actions Secrets（macOS / Linux / Git Bash on Windows）
 #
-# 作用：读取本机 WorkBuddy 桌面端登录态 → 解密导出 token → 通过 gh CLI 注入
-#       当前 GitHub 仓库的 secret（WORKBUDDY_TOKEN / WORKBUDDY_ENDPOINT /
-#       WORKBUDDY_UID / WORKBUDDY_ENTERPRISE_ID / WORKBUDDY_DOMAIN）。
-#       云端 Actions 从这些 secret 读取，做到「云端无本机登录态」。
+# 作用：读取本机 WorkBuddy 桌面端登录态 → 解密导出 → 通过 gh CLI 注入当前仓库的
+#       secret（WORKBUDDY_TOKEN / WORKBUDDY_ENDPOINT / WORKBUDDY_UID /
+#       WORKBUDDY_ENTERPRISE_ID / WORKBUDDY_DOMAIN）。云端 Actions 只从 secret 读取，
+#       因此「云端签到」不需要把本机登录态带上去。
 #
 # 安全约束（务必遵守）：
 #   - token 明文只存在于进程内存与管道，绝不写文件、绝不回显、绝不进日志；
-#   - 解释器与运行时路径均动态获取，不硬编码任何版本号。
+#   - 运行时路径复用 buddy_checkin.js 的探测逻辑（--runtime-path），不在这里硬编码。
 #
-# 前置：已安装并登录 WorkBuddy 桌面端；已安装并 `gh auth login` 登录 GitHub。
-# 用法：./export_token.sh          （可用 WORKBUDDY_EXE=... 显式指定客户端路径）
+# 何时重跑：客户端重新登录后、或收到「token 即将过期 / 已过期」提醒时。
+#
+# 前置：已安装并登录 WorkBuddy 桌面端；已安装并 `gh auth login`。
+# 用法：./export_token.sh                 # 在仓库根目录
+#       WORKBUDDY_EXE=/path/to/exe ./export_token.sh
 # ============================================================================
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR"
+
 SCRIPT="$SCRIPT_DIR/buddy_checkin.js"
 [ -f "$SCRIPT" ] || { echo "错误：未找到 buddy_checkin.js（应与本脚本同目录）"; exit 1; }
 
-# 1) 动态获取 node 解释器（不硬编码版本/路径）
+# 0) 避免环境里残留的云端 token 干扰本机导出逻辑
+unset WORKBUDDY_TOKEN WB_BUDDY_REEXEC
+
+# 1) node 解释器
 NODE_BIN="$(command -v node || command -v nodejs || true)"
 if [ -z "$NODE_BIN" ]; then
-  echo "错误：未找到 node 解释器（command -v node 失败），请先安装 Node.js"; exit 1
+  echo "错误：未找到 node 解释器，请先安装 Node.js 18+"; exit 1
 fi
 
-# 2) 动态探测 WorkBuddy 桌面端运行时（二进制名固定，不含版本号；优先 WORKBUDDY_EXE）
+# 2) 复用脚本自身的运行时探测（避免两处维护探测逻辑）
+json_field() { # $1=json $2=field
+  printf '%s' "$1" | "$NODE_BIN" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const o=JSON.parse(s.trim());console.log(o["'"$2"'"]||"")}catch(e){console.log("")}})'
+}
 RUNTIME=""
-if [ -n "${WORKBUDDY_EXE:-}" ] && [ -f "${WORKBUDDY_EXE}" ]; then
+if [ -n "${WORKBUDDY_EXE:-}" ] && [ -x "${WORKBUDDY_EXE}" ]; then
   RUNTIME="${WORKBUDDY_EXE}"
 else
-  case "$(uname -s 2>/dev/null)" in
-    Darwin)
-      for app in "/Applications/WorkBuddy.app" "$HOME/Applications/WorkBuddy.app"; do
-        [ -d "$app" ] || continue
-        exe="$(defaults read "$app/Contents/Info" CFBundleExecutable 2>/dev/null || echo WorkBuddy)"
-        cand="$app/Contents/MacOS/$exe"
-        [ -x "$cand" ] && { RUNTIME="$cand"; break; }
-      done ;;
-    *)
-      local_dir="${LOCALAPPDATA:-$HOME/AppData/Local}"
-      for c in "$local_dir/Programs/WorkBuddy/WorkBuddy.exe" \
-               "${PROGRAMFILES:-/c/Program Files}/WorkBuddy/WorkBuddy.exe" \
-               "${PROGRAMFILES(X86):-/c/Program Files (x86)}/WorkBuddy/WorkBuddy.exe" \
-               "/d/LenovoSoftstore/Install/WorkBuddy/WorkBuddy.exe"; do
-        [ -f "$c" ] && { RUNTIME="$c"; break; }
-      done ;;
-  esac
+  PROBE="$("$NODE_BIN" "$SCRIPT" --runtime-path 2>/dev/null || true)"
+  RUNTIME="$(json_field "$PROBE" runtime)"
 fi
-[ -n "$RUNTIME" ] || { echo "错误：未找到 WorkBuddy 客户端，请先安装并登录（或用 WORKBUDDY_EXE 指定）"; exit 1; }
+if [ -z "$RUNTIME" ] || [ ! -x "$RUNTIME" ]; then
+  echo "错误：未探测到 WorkBuddy 客户端，请先安装并登录桌面端，或用 WORKBUDDY_EXE 指定可执行文件"; exit 1
+fi
+echo "WorkBuddy 运行时：$RUNTIME"
 
-# 3) 校验 gh CLI
-command -v gh >/dev/null 2>&1 || { echo "错误：未找到 gh CLI，请先安装并 `gh auth login`"; exit 1; }
+# 3) gh CLI 与登录态
+command -v gh >/dev/null 2>&1 || { echo "错误：未找到 gh CLI，请先安装并 gh auth login"; exit 1; }
+gh auth status >/dev/null 2>&1 || { echo "错误：gh 未登录，请先 gh auth login"; exit 1; }
 
-# 4) 导出 token（仅向 stdout 写一行 JSON；不回显、不落盘）
+# 4) 导出 token（ELECTRON_RUN_AS_NODE=1 让客户端二进制以 Node 运行时执行脚本）
 export ELECTRON_RUN_AS_NODE=1
 OUT="$("$RUNTIME" "$SCRIPT" --export-token 2>/dev/null)" || {
-  echo "错误：导出 token 失败（上方脱敏错误信息）；未写入任何 secret"; exit 1
+  echo "错误：导出 token 失败（请确认桌面端已登录）"; exit 1
 }
+unset ELECTRON_RUN_AS_NODE
 
-# 用 node 解析 JSON 各字段（token 仅用于管道，不打印）
-parse_field() {
-  printf '%s' "$OUT" | "$NODE_BIN" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const o=JSON.parse(s.trim());console.log(o["'"$1"'"]||"")}catch(e){console.log("")}})'
-}
-TOKEN="$(parse_field token)"
-ENDPOINT="$(parse_field endpoint)"
-UIDV="$(parse_field uid)"
-ENT="$(parse_field enterpriseId)"
-DOM="$(parse_field domain)"
+RESULT="$(json_field "$OUT" result)"
+if [ -n "$RESULT" ] && [ "$RESULT" != "OK" ]; then
+  echo "错误：导出失败（$RESULT）；未写入任何 secret"; exit 1
+fi
+
+TOKEN="$(json_field "$OUT" token)"
+ENDPOINT="$(json_field "$OUT" endpoint)"
+UIDV="$(json_field "$OUT" uid)"
+ENT="$(json_field "$OUT" enterpriseId)"
+DOM="$(json_field "$OUT" domain)"
 
 if [ -z "$TOKEN" ]; then
   echo "错误：未能解析到 token（导出输出异常），已中止，未写入任何 secret"; exit 1
 fi
 
-# 5) 通过 gh 注入 secret（--stdin 避免 token 进入命令行参数/日志）
-printf '%s' "$TOKEN"    | gh secret set WORKBUDDY_TOKEN
-printf '%s' "$ENDPOINT" | gh secret set WORKBUDDY_ENDPOINT
-printf '%s' "$UIDV"     | gh secret set WORKBUDDY_UID
-printf '%s' "$ENT"      | gh secret set WORKBUDDY_ENTERPRISE_ID
-printf '%s' "$DOM"      | gh secret set WORKBUDDY_DOMAIN
+# 5) 通过管道注入 secret（--stdin 已在新版 gh 移除；管道直传既兼容也不进命令行/日志）
+set_secret() { # $1=name $2=value
+  if [ -z "$2" ]; then
+    echo "跳过 $1（导出值为空，保留仓库里已配置的旧值）"
+    return 0
+  fi
+  printf '%s' "$2" | gh secret set "$1" || { echo "错误：写入 secret $1 失败"; exit 1; }
+}
+set_secret WORKBUDDY_TOKEN "$TOKEN"
+set_secret WORKBUDDY_ENDPOINT "$ENDPOINT"
+set_secret WORKBUDDY_UID "$UIDV"
+set_secret WORKBUDDY_ENTERPRISE_ID "$ENT"
+set_secret WORKBUDDY_DOMAIN "$DOM"
 
-# 6) 不回显明文；仅确认脱敏后长度
+# 6) 只确认脱敏长度，绝不回显明文
 MASK_LEN="$(printf '%s' "$TOKEN" | "$NODE_BIN" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(s.length))')"
-echo "已成功将 WORKBUDDY_TOKEN（长度 ${MASK_LEN}）、WORKBUDDY_ENDPOINT、WORKBUDDY_UID 等注入当前仓库 secret。"
-echo "token 明文未写文件、未回显、未进日志。云端 Actions 将从 secret 读取，无需本机登录态。"
+echo "已注入 5 个 secret（token 长度 ${MASK_LEN}）。token 明文未写文件、未回显、未进日志。"
+echo "如需撤销：gh secret delete WORKBUDDY_TOKEN"

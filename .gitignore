@@ -1,0 +1,23 @@
+# 运行产物 / 本地日志
+result.json
+*.log
+out/
+tmp/
+
+# 依赖（本项目刻意零第三方依赖，此处仅防御）
+node_modules/
+package-lock.json
+pnpm-lock.yaml
+
+# 编辑器 / 操作系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 本地私密配置（不要把 token 之类放进仓库）
+.env
+.env.*
+*.local
+secrets.*

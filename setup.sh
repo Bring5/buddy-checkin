@@ -44,6 +44,7 @@ else
 fi
 
 echo "=== [4/5] 注入 token 类 secret（读取本机登录态，明文不落盘/不回显） ==="
+# 注意：导出需要 WorkBuddy 桌面端已安装并登录；Windows 下也可用 export_token.ps1
 ./export_token.sh
 
 echo "=== [5/5] 注入 QQ 邮箱 secret（如本次提供了） ==="
@@ -62,6 +63,9 @@ fi
 echo
 echo "=== 完成 ==="
 echo "请在仓库 Settings → Actions → General 确认工作流已启用（默认开启）。"
-echo "可在 Actions 页面点 'Run workflow' 手动验证一次；定时为每天 10:00（北京，UTC 02:00）。"
+echo "先在 Actions 页面点 'Run workflow' 并勾选 dry_run 做只读巡检，确认无误后即可等定时任务："
+echo "  每天北京时间 01:00 / 01:30 / 02:00 各跑一次（UTC 17:00/17:30/18:00），互为兜底、靠幂等去重。"
 echo "注意：token 由本机登录态派生，客户端重新登录/登出后会失效；届时重跑 './export_token.sh' 重新注入即可。"
 echo "QQ 邮箱授权码获取：QQ 邮箱网页版 → 设置 → 账户 → 开启 IMAP/SMTP 服务 → 短信验证后获取（非 QQ 密码）。"
+echo "可选：'printf %s <webhook> | gh secret set NOTIFY_WEBHOOK' 启用自定义通知。"
+echo "如需开源：gh repo edit --visibility public --accept-visibility-change-consequences"

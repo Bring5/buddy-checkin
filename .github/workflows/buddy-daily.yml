@@ -1,82 +1,100 @@
-name: Buddy 加油站每日签到
+# WorkBuddy 每日签到 + 派猫猫旅行 + 通知（GitHub Actions 云端模式）
+#
+# 设计要点（相较初版的改动）：
+#   1) 通知不再按「结果是否 ALREADY」静默 —— 每次运行都发一封日报（可在 README 里
+#      改成只在异常时发），失败/异常时还会把 job 标红，避免「看起来一直成功、其实
+#      什么都没有跑到」。初版的问题就是 ALREADY 时静默，且脚本 step 带
+#      continue-on-error，导致 12-04 之后邮件全部消失、而 Actions 全是绿色。
+#   2) result.json 永远是「友好 JSON」：脚本被 killed / 崩溃 / Node 起不来时也能产出
+#      可解析的占位结果，日报里说明原因，而不是抛 JSON 解析错误把通知一起跳过。
+#   3) 解析逻辑收敛到 scripts/report.mjs（可在本机跑、可单测），并写
+#      $GITHUB_STEP_SUMMARY / $GITHUB_OUTPUT / 可选自定义 webhook。
+#   4) 只读巡检：workflow_dispatch 时输入 dry_run=true 跑 `--status`（不领取）。
+#
+# 需要配置的仓库 Secrets：
+#   WORKBUDDY_TOKEN / WORKBUDDY_UID / WORKBUDDY_ENDPOINT / WORKBUDDY_ENTERPRISE_ID /
+#   WORKBUDDY_DOMAIN              —— 打卡凭据（本机运行 export_token 脚本生成）
+#   SMTP_USERNAME / SMTP_PASSWORD / MAIL_TO  —— QQ 邮箱通知（服务器端已鉴权）
+#   NOTIFY_WEBHOOK（可选）        —— 自定义 webhook，POST 一个 JSON（见 README）
+name: Buddy 每日签到
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 触发：每天凌晨自动跑一次（北京时间 01:00 / 01:30 / 02:00，冗余三条）；
-#       也支持在 Actions 页面手动触发。
-# GitHub 的 cron 使用 UTC：北京 01:00 = 前一天 17:00 UTC（东八区 +8h，无夏令时）。
-# ─────────────────────────────────────────────────────────────────────────────
 on:
-  # 冗余 cron：GitHub 对低频私有仓库的 schedule 会大幅延迟，多设几个时间点提升准点率；
-  # 脚本幂等，重复运行不会多领积分。
-  # 触发时间：北京时间每天 01:00 / 01:30 / 02:00（cron 用 UTC：北京 01:00 = 前一天 17:00 UTC）。
   schedule:
-    - cron: '0 17 * * *'    # 北京 01:00
-    - cron: '30 17 * * *'   # 北京 01:30
-    - cron: '0 18 * * *'    # 北京 02:00
-  workflow_dispatch: {}
+    # 三个 cron 互为兜底：GitHub 的定时任务在高峰期可能延迟数小时甚至丢一次，
+    # 多排几次并靠「已被领取」幂等性去重。北京时间 01:00 / 01:30 / 02:00。
+    - cron: '0 17 * * *'
+    - cron: '30 17 * * *'
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '只读巡检（只查询状态，不领取签到/旅行奖励）'
+        type: boolean
+        default: false
+
+# 相同分支只跑一个，避免手动触发与定时任务并发领取造成重复请求
+concurrency:
+  group: buddy-checkin-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
   checkin:
+    name: 签到 & 猫猫旅行
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
+    env:
+      WORKBUDDY_TOKEN: ${{ secrets.WORKBUDDY_TOKEN }}
+      WORKBUDDY_UID: ${{ secrets.WORKBUDDY_UID }}
+      WORKBUDDY_ENDPOINT: ${{ secrets.WORKBUDDY_ENDPOINT }}
+      WORKBUDDY_ENTERPRISE_ID: ${{ secrets.WORKBUDDY_ENTERPRISE_ID }}
+      WORKBUDDY_DOMAIN: ${{ secrets.WORKBUDDY_DOMAIN }}
     steps:
       - name: 检出仓库
         uses: actions/checkout@v4
 
-      # 解释器动态获取：仅指定大版本，具体路径由 runner 提供，不硬编码版本路径。
-      - name: 准备 Node.js 解释器
+      - name: 安装 Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: 20
 
-      # 云端 token 模式：从 secret 读取，不依赖本机登录态。
-      # token 明文仅在进程内存与请求头，脚本已对所有输出做脱敏。
       - name: 运行签到与派猫猫旅行
         id: checkin
-        continue-on-error: true
+        timeout-minutes: 15
         env:
-          WORKBUDDY_TOKEN: ${{ secrets.WORKBUDDY_TOKEN }}
-          WORKBUDDY_ENDPOINT: ${{ secrets.WORKBUDDY_ENDPOINT }}
-          WORKBUDDY_UID: ${{ secrets.WORKBUDDY_UID }}
-          WORKBUDDY_ENTERPRISE_ID: ${{ secrets.WORKBUDDY_ENTERPRISE_ID }}
-          WORKBUDDY_DOMAIN: ${{ secrets.WORKBUDDY_DOMAIN }}
+          # 只在手动触发且勾选 dry_run 时生效；定时任务下为空/假
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' && 'true' || 'false' }}
+        # 不用 continue-on-error：脚本崩溃要让 job 红，但也必须继续跑后面的解析/通知
         run: |
-          node buddy_checkin.js > result.json
-          # 仅打印脱敏后的结果（脚本已对 token 等敏感字段脱敏）
+          set -o pipefail
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "::notice::dry_run=true，本次只做只读巡检（--status），不领取任何奖励"
+            node buddy_checkin.js --status 2>&1 | tee result.json
+          else
+            node buddy_checkin.js 2>&1 | tee result.json
+          fi
+          echo "---- result.json ----"
           cat result.json
 
-      # 解析上一步的脱敏 JSON，生成后续步骤可用的变量（签到与猫猫分开提取）。
-      - name: 解析结果并生成变量
-        id: parse
+      - name: 解析结果并生成日报
+        id: report
         if: always()
-        run: |
-          node -e '
-            const fs=require("fs");
-            let o={};
-            try { o=JSON.parse(fs.readFileSync("result.json","utf8")); } catch(e){}
-            const out=(k,v)=>console.log(k+"="+(v==null?"":String(v)).replace(/\r?\n/g," "));
-            const c=o.checkin||{}; const t=o.travel||{};
-            out("success", o.success?"true":"false");
-            out("checkin_result", o.checkin_result||"");
-            out("today_credit", c.today_credit);
-            out("streak_days", c.streak_days);
-            out("total_credits", c.total_credits);
-            out("travel_result", t.result||"");
-            out("travel_claim", t.claim||"");
-            out("travel_dispatch", t.dispatch||"");
-            out("needs_attention", o.needs_attention?"true":"false");
-            out("report", o.report||"");
-          ' >> "$GITHUB_OUTPUT"
+        run: node scripts/report.mjs result.json
 
-      # 发送 QQ 邮箱通知（含失败告警）；签到与猫猫分两节展示，清晰可辨。
-      # 去重：定时运行仅当「首次成功领取(CLAIMED)或异常」才发信，已签过(ALREADY)不重复发；
-      #       手动触发(workflow_dispatch)无论何种结论都发信，便于验证。
-      - name: 发送 QQ 邮箱通知
-        if: >-
-          ${{ always() && (github.event_name == 'workflow_dispatch' || steps.parse.outputs.checkin_result != 'ALREADY') }}
+      - name: 上传原始结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkin-result-${{ github.run_id }}
+          path: result.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: 发送每日邮件
+        id: mail
+        if: always()
         continue-on-error: true
         uses: dawidd6/action-send-mail@v3
         with:
@@ -85,28 +103,58 @@ jobs:
           secure: true
           username: ${{ secrets.SMTP_USERNAME }}
           password: ${{ secrets.SMTP_PASSWORD }}
-          subject: "Buddy 加油站每日签到 · ${{ steps.parse.outputs.success == 'true' && '成功' || '失败/异常' }}"
-          from: ${{ secrets.SMTP_USERNAME }}
           to: ${{ secrets.MAIL_TO }}
+          from: ${{ secrets.SMTP_USERNAME }}
+          subject: ${{ steps.report.outputs.mail_subject }}
           convert_markdown: true
-          body: |
-            # WorkBuddy「Buddy 加油站」每日签到报告
-
-            ## 一、签到结果
-            - **整体状态**：${{ steps.parse.outputs.success == 'true' && '✅ 成功' || '❌ 失败 / 异常' }}
-            - **签到结论**：${{ steps.parse.outputs.checkin_result }}
-            - **本次获得积分**：${{ steps.parse.outputs.today_credit }}
-            - **连续签到天数**：${{ steps.parse.outputs.streak_days }}
-            - **当前积分总额**：${{ steps.parse.outputs.total_credits }}
-
-            ## 二、猫猫旅行状态
-            - **旅行处理结论**：${{ steps.parse.outputs.travel_result }}
-            - **领取 / 提示**：${{ steps.parse.outputs.travel_claim }}
-            - **派发结果**：${{ steps.parse.outputs.travel_dispatch }}
-            - **是否需手动处理**：${{ steps.parse.outputs.needs_attention == 'true' && '⚠️ 是' || '否' }}
-
-            ---
-            > 说明：猫猫旅行失败不影响签到结论，签到成功即视为整体成功。
-            > 完整「脱敏后的原始接口返回」见附件 `result.json`（其中不含任何 token 明文）。
-
+          body: ${{ steps.report.outputs.mail_markdown }}
           attachments: result.json
+
+      - name: 推送自定义通知（可选）
+        if: always()
+        continue-on-error: true
+        env:
+          NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
+          NOTIFY_PAYLOAD: ${{ steps.report.outputs.notify_payload }}
+        run: |
+          if [ -z "${NOTIFY_WEBHOOK}" ]; then
+            echo "未配置 NOTIFY_WEBHOOK，跳过自定义通知"
+            exit 0
+          fi
+          curl -fsS --max-time 20 -X POST \
+            -H 'Content-Type: application/json' \
+            --data "${NOTIFY_PAYLOAD}" \
+            "${NOTIFY_WEBHOOK}" \
+            && echo "webhook 推送成功" \
+            || echo "::warning::webhook 推送失败（不影响签到结果）"
+
+      - name: 汇总到运行摘要
+        if: always()
+        run: |
+          {
+            echo "### 结果摘要"
+            echo ""
+            echo '```json'
+            head -c 4000 result.json 2>/dev/null || true
+            echo ""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 判定本次是否需要人工介入
+        # 放在最后：邮件/webhook 都已发出，再决定 job 是否红，
+        # 这样「失败但没有邮件」这种情况不会再出现。
+        if: always()
+        env:
+          REPORT_SUCCESS: ${{ steps.report.outputs.success }}
+          REPORT_SIGNED: ${{ steps.report.outputs.day_signed_in }}
+          REPORT_ATTENTION: ${{ steps.report.outputs.needs_attention }}
+          REPORT_ALERTS: ${{ steps.report.outputs.alert_count }}
+        run: |
+          echo "success=${REPORT_SUCCESS} day_signed_in=${REPORT_SIGNED} needs_attention=${REPORT_ATTENTION} alerts=${REPORT_ALERTS}"
+          if [ "${REPORT_SIGNED}" != "true" ]; then
+            echo "::error::今日签到未确认成功，请查看日报与 result.json"
+            exit 1
+          fi
+          if [ "${REPORT_ATTENTION}" = "true" ]; then
+            echo "::warning::本次存在待处理告警（job 保持绿色，详情见邮件/摘要）"
+          fi

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * WorkBuddy「Buddy 加油站」本机自动化（Node.js 版 —— 零 Python 依赖）。
+* WorkBuddy「Buddy 加油站」本机自动化（Node.js 版 —— 零 Python 依赖）。
  * Copyright (c) 2026 xifan · https://github.com/xifanCode/workBuddyIntegral
+ * 本项目基于上述作者的 MIT 原始实现二次开发（版权与许可说明见 LICENSE；二创改动见 git log）。
  *
  * 一次运行做两件事：
  *   1. 签到（check-in）—— 这是权威结论：签到成功就算成功。
@@ -15,18 +16,25 @@
  *   因此本脚本直接用该二进制当作 JS 运行时来跑自己 —— 不引入任何新的外部依赖，
  *   唯一前提就是「已安装并登录 WorkBuddy 桌面端」（这本来就是使用前提）。
  *
- * 运行方式（任选其一，效果相同）：
- *   ELECTRON_RUN_AS_NODE=1 "/Applications/WorkBuddy.app/Contents/MacOS/Electron" wb_buddy_auto.js
- *   node wb_buddy_auto.js            # 会自动改用 Electron 二进制重启自己
- *   ./run_local.sh                   # 本地调度入口（launchd / cron 共用）
+ * 两种运行形态（同一份代码）：
+ *   A. 本机运行：node buddy_checkin.js
+ *      脚本会自动探测 WorkBuddy 桌面端二进制，并以 ELECTRON_RUN_AS_NODE=1 重启自己，
+ *      借助其原生绑定解密本机登录态（sym-v1）。可用 WORKBUDDY_EXE 指定客户端路径。
+ *   B. 云端运行（GitHub Actions）：设置 WORKBUDDY_TOKEN 环境变量即进入「云端模式」，
+ *      跳过 Electron 重启与本机凭据读取，直接用注入的 token 发请求（见 .github/workflows/buddy-daily.yml）。
  *
- * 用法：
- *   wb_buddy_auto.js            每日自动化（签到 + 派猫猫旅行），输出一行 JSON
- *   wb_buddy_auto.js --doctor   离线检查凭据格式/运行时能力，不解密、不联网
+ * 用法（node buddy_checkin.js [命令]）：
+ *   （无参数）    每日自动化：签到 + 派猫猫旅行，标准输出打印一行 JSON
+ *   --status      只读巡检：查签到/旅行状态与 token 剩余有效期，不做任何领取（dry run）
+ *   --doctor      离线检查凭据格式 / 运行时能力，不解密、不联网
+ *   --export-token 导出本机登录态（JSON 单行；供 export_token 脚本注入 GitHub Secrets）
+ *   --runtime-path 打印探测到的 WorkBuddy 可执行文件路径（不含任何凭据，供脚本复用探测逻辑）
+ *   --version     打印脚本版本
  *
  * 安全约束：
- *   - token 只从本机登录态文件读取，仅存于本进程内存；所有输出都会过一次脱敏。
+ *   - token 只从本机登录态文件或环境变量读取，仅存于本进程内存；所有输出都会过一次脱敏。
  *   - 日志只记 path 与响应体，绝不记请求头（含 token）。
+ *   - 退出码：0 成功（含「今日已被领取」）；1 失败 / 走查需处理。
  *
  * ENDPOINTS（逆向自桌面端，全部打官方同一 endpoint https://copilot.tencent.com）：
  *   签到：POST /v2/billing/meter/checkin-activity-status      查今日是否已领
@@ -41,7 +49,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 // ===== 云端模式（GitHub Actions 等无本机登录态环境）=====
 // 当通过 secret 注入 WORKBUDDY_TOKEN 时，跳过 Electron 重启与本地凭据读取，
@@ -51,6 +59,10 @@ if (process.env.WORKBUDDY_TOKEN) {
 }
 
 // ---------- 常量 ----------
+const VERSION = '1.1.0';
+const SCHEMA = 1;                 // 输出 JSON 的 schema 版本（向后兼容只在主版本变更）
+const TOKEN_EXPIRY_WARN_DAYS = 7; // token 剩余有效天数低于此值即提醒刷新
+const TOKEN_EXPIRY_ALERT_DAYS = 3; // 低于此值视为需要处理（邮件告警/任务标红）
 const DEFAULT_ENDPOINT = 'https://copilot.tencent.com';
 const AUTH_BASENAME = path.join('CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop.info');
 const CLI_AUTH_BASENAME = path.join('CodeBuddyExtension', 'Data', 'Public', 'auth',
@@ -221,6 +233,38 @@ function validToken(token) {
     && /^[A-Za-z0-9._~+/-]+=*$/.test(token));
 }
 
+/** 解析 JWT 载荷（WorkBuddy token 是标准 JWT；非 JWT 返回 null） */
+function decodeJwtPayload(token) {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = (4 - (b64.length % 4)) % 4;
+    if (pad) b64 += '='.repeat(pad);
+    const payload = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+    return isObject(payload) ? payload : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * token 过期信息。只取 exp 时间戳：payload 里还有手机号/邮箱等个人信息，
+ * 绝不输出、绝不落盘。
+ */
+function tokenExpiryInfo(token) {
+  const payload = decodeJwtPayload(token);
+  if (!payload || typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) return null;
+  const expMs = payload.exp * 1000;
+  const daysLeft = (expMs - Date.now()) / 86400000;
+  return {
+    exp: new Date(expMs).toISOString(),
+    expires_in_days: Math.round(daysLeft * 10) / 10,
+    expired: daysLeft <= 0,
+  };
+}
+
 function validateSession(session) {
   if (!isObject(session)) authFail('INVALID_FORMAT');
   for (const field of ['auth', 'account']) {
@@ -304,6 +348,75 @@ function macRuntime(bundle) {
   return path.join(bundle, 'Contents', 'MacOS', name);
 }
 
+// ---------- Windows 运行时发现 ----------
+// 桌面端安装目录并不固定（可能在 D:/E: 等任意盘、或只有 versions/<版本>/ 里才有
+// 真正的 Electron 可执行文件），所以除了常见路径，还会读注册表 InstallLocation，
+// 并有限地扫几个盘符下的 <盘>:\WorkBuddy。
+const WIN_RUNTIME_NAMES = ['WorkBuddy.exe', 'WorkBuddy-app.exe'];
+
+function newestVersionDir(root) {
+  try {
+    const names = fs.readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name)
+      .filter((n) => /^\d+\.\d+\.\d+$/.test(n))
+      .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+    return names.length ? path.join(root, names[0]) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** 从安装根目录展开可能的可执行文件路径（含 versions/<最新版本>/ 下的运行时） */
+function exePathsFromRoot(root) {
+  if (!root) return [];
+  const out = [];
+  // 安装根目录下的 WorkBuddy.exe 只是启动器（几百 KB），真正的 Electron 运行时
+  // 一定在 versions/<版本>/ 下，且通常叫 WorkBuddy-app.exe —— 必须排在前面。
+  const newest = newestVersionDir(path.join(root, 'versions'));
+  if (newest) for (const name of ['WorkBuddy-app.exe', 'WorkBuddy.exe']) out.push(path.join(newest, name));
+  for (const name of ['WorkBuddy-app.exe', 'WorkBuddy.exe']) out.push(path.join(root, name));
+  return out;
+}
+
+function registryInstallRoots() {
+  if (process.platform !== 'win32') return [];
+  const keys = [
+    'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  ];
+  const roots = [];
+  for (const key of keys) {
+    let text = '';
+    try {
+      text = execFileSync('reg', ['query', key, '/s'], {
+        encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+      });
+    } catch (_) {
+      continue;   // 该注册表键不存在或无权限，跳过
+    }
+    for (const block of text.split(/\r?\n(?=HKEY_)/)) {
+      if (!/WorkBuddy/i.test(block)) continue;
+      const m = /InstallLocation\s+REG_SZ\s+(.+)/i.exec(block);
+      if (m && m[1].trim()) roots.push(m[1].trim());
+    }
+  }
+  return Array.from(new Set(roots));
+}
+
+function driveLetterRoots() {
+  const roots = [];
+  for (const letter of ['C', 'D', 'E', 'F', 'G', 'H']) {
+    const root = letter + ':\\WorkBuddy';
+    try {
+      if (!fs.statSync(root).isDirectory()) continue;
+      roots.push(root);
+    } catch (_) { /* 该盘不存在 */ }
+  }
+  return roots;
+}
+
 function findWorkbuddyRuntime() {
   const override = process.env.WORKBUDDY_EXE;
   if (override) {
@@ -317,12 +430,16 @@ function findWorkbuddyRuntime() {
   }
   const home = os.homedir();
   const candidates = [];
+  const extendedRoots = [];
   if (process.platform === 'win32') {
     const local = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-    candidates.push(path.join(local, 'Programs', 'WorkBuddy', 'WorkBuddy.exe'));
+    candidates.push(...exePathsFromRoot(path.join(local, 'Programs', 'WorkBuddy')));
+    candidates.push(...exePathsFromRoot(path.join(local, 'WorkBuddy')));
     for (const name of ['ProgramFiles', 'ProgramFiles(x86)']) {
-      if (process.env[name]) candidates.push(path.join(process.env[name], 'WorkBuddy', 'WorkBuddy.exe'));
+      if (process.env[name]) candidates.push(...exePathsFromRoot(path.join(process.env[name], 'WorkBuddy')));
     }
+    // 常见路径都没有时才去读注册表 / 扫盘（较慢，但一次性、且只在本机模式下发生）
+    extendedRoots.push(...registryInstallRoots(), ...driveLetterRoots());
   } else if (process.platform === 'darwin') {
     for (const root of ['/Applications', path.join(home, 'Applications')]) {
       candidates.push(macRuntime(path.join(root, 'WorkBuddy.app')));
@@ -331,6 +448,11 @@ function findWorkbuddyRuntime() {
   for (const p of candidates) {
     if (p && fs.existsSync(p) && (process.platform === 'win32' || isExecutable(p))) {
       return path.resolve(p);
+    }
+  }
+  for (const root of extendedRoots) {
+    for (const p of exePathsFromRoot(root)) {
+      if (p && fs.existsSync(p)) return path.resolve(p);
     }
   }
   authFail('RUNTIME_NOT_FOUND');
@@ -346,6 +468,9 @@ function ensureElectronRuntime() {
   if (process.versions.electron) return false;         // 已在 Electron 中
   if (nativeStorageAvailable()) return false;          // 绑定可用，直接跑
   if (process.env.WB_BUDDY_REEXEC) return false;       // 已重启过，避免死循环
+  if (process.env.WORKBUDDY_TOKEN) return false;       // 云端模式用注入 token，不需要本机解密
+  // 纯信息输出，无需（也不需要能启动）桌面端运行时
+  if (process.argv[2] === '--version' || process.argv[2] === '--runtime-path') return false;
 
   let exe = null;
   try { exe = findWorkbuddyRuntime(); } catch (_) { exe = null; }
@@ -770,12 +895,24 @@ function runDoctor() {
 }
 
 // ---------- 主流程 ----------
-async function run() {
-  startBudget();
-  const log = [];
-  let headers;
-  let endpoint;
+function tokenAlerts(tokenInfo) {
+  const alerts = [];
+  if (tokenInfo && !tokenInfo.expired && tokenInfo.expires_in_days <= TOKEN_EXPIRY_WARN_DAYS) {
+    alerts.push('WORKBUDDY_TOKEN 将在 ' + tokenInfo.expires_in_days + ' 天后过期（'
+      + tokenInfo.exp + '），请尽快在本机运行 export 脚本刷新 GitHub secret');
+  }
+  if (tokenInfo && tokenInfo.expired) {
+    alerts.push('WORKBUDDY_TOKEN 已过期（' + tokenInfo.exp + '），签到无法执行');
+  }
+  return alerts;
+}
 
+/**
+ * 解析云端（WORKBUDDY_TOKEN）/ 本机（解密的登录态）两种传输会话。
+ * 成功：{ ok:true, mode, headers, endpoint, tokenInfo }
+ * 失败：{ ok:false, mode, tokenInfo, out }（out 为可直接输出的结果对象）
+ */
+function resolveTransport(log) {
   if (process.env.WORKBUDDY_TOKEN) {
     // —— 云端模式：使用注入的 token，不读取本机登录态 ——
     const token = String(process.env.WORKBUDDY_TOKEN);
@@ -788,25 +925,64 @@ async function run() {
       account: Object.assign({ uid }, enterpriseId ? { enterpriseId } : {}),
     };
     _sensitive_values.add(token); // 兜底脱敏，任何意外输出都不会泄露明文 token
-    headers = buildHeaders(session);
-    endpoint = ep;
-  } else {
-    // —— 本机模式：读取并解密本地登录态 ——
-    const authFile = findAuthFile();
-    if (!authFile) {
-      return { result: 'NO_AUTH', report: '未找到登录凭据文件，请先登录 WorkBuddy 客户端', success: false };
+    const tokenInfo = tokenExpiryInfo(token);
+    if (tokenInfo && tokenInfo.expired) {
+      return {
+        ok: false, mode: 'cloud', tokenInfo,
+        out: {
+          success: false, checkin_result: 'TOKEN_EXPIRED', needs_attention: true,
+          report: 'WORKBUDDY_TOKEN 已于 ' + tokenInfo.exp + ' 过期，请在本机重新导出并更新 secret',
+          checkin: {}, travel: { result: 'SKIPPED', report: 'token 过期，跳过' },
+          token: tokenInfo, raw: log,
+        },
+      };
     }
-    // 解密/取 token（失败在这里就返回，根本进不到请求阶段）
-    try {
-      const session = resolveSession(loadSession(authFile));
-      headers = buildHeaders(session);
-      endpoint = session.auth.endpoint || DEFAULT_ENDPOINT;
-    } catch (e) {
-      const o = (e instanceof AuthError) ? e.output() : { result: 'AUTH_ERROR', report: String(e && e.message ? e.message : e) };
-      o.success = false;
-      return o;
-    }
+    return { ok: true, mode: 'cloud', headers: buildHeaders(session), endpoint: ep, tokenInfo };
   }
+  // —— 本机模式：读取解密后的本地登录态 ——
+  const authFile = findAuthFile();
+  if (!authFile) {
+    return {
+      ok: false, mode: 'local',
+      out: { success: false, needs_attention: true,
+        report: '未找到登录凭据文件，请先登录 WorkBuddy 客户端', raw: log },
+    };
+  }
+  try {
+    const session = resolveSession(loadSession(authFile));
+    const tokenInfo = tokenExpiryInfo(session.auth.accessToken);
+    if (tokenInfo && tokenInfo.expired) {
+      return {
+        ok: false, mode: 'local', tokenInfo,
+        out: { success: false, checkin_result: 'TOKEN_EXPIRED', needs_attention: true,
+          report: '本机登录态已过期（' + tokenInfo.exp + '），请重新登录 WorkBuddy 客户端',
+          token: tokenInfo, raw: log },
+      };
+    }
+    return {
+      ok: true, mode: 'local',
+      headers: buildHeaders(session),
+      endpoint: session.auth.endpoint || DEFAULT_ENDPOINT,
+      tokenInfo,
+    };
+  } catch (e) {
+    const o = (e instanceof AuthError) ? e.output()
+      : { result: 'AUTH_ERROR', report: String(e && e.message ? e.message : e) };
+    o.success = false;
+    o.needs_attention = true;
+    return { ok: false, mode: 'local', out: o };
+  }
+}
+
+async function run() {
+  startBudget();
+  const log = [];
+  const transport = resolveTransport(log);
+  const alerts = tokenAlerts(transport.tokenInfo);
+  if (!transport.ok) {
+    return Object.assign({ mode: transport.mode, alerts, token: transport.tokenInfo || null }, transport.out);
+  }
+  const { headers, endpoint } = transport;
 
   // ===== 第一步：签到（权威结论）=====
   const [ccode, checkout] = await runCheckin(headers, endpoint, log);
@@ -852,13 +1028,86 @@ async function run() {
     report = (report ? report + '；' : '') + travelReport;
   }
 
+  const daySignedIn = (checkinResult === 'CLAIMED' || checkinResult === 'ALREADY');
+  if (!daySignedIn) alerts.push('今日签到未确认成功，请查看 report');
+  if (travel.result === 'NEED_CLAIM') alerts.push('猫猫旅行奖励需要手动领取（见 travel.claim_address）');
+  const tokenCritical = Boolean(transport.tokenInfo && !transport.tokenInfo.expired
+    && transport.tokenInfo.expires_in_days <= TOKEN_EXPIRY_ALERT_DAYS);
+  if (tokenCritical) alerts.push('token 剩余有效期不足 ' + TOKEN_EXPIRY_ALERT_DAYS + ' 天，请立即刷新 secret');
   return {
+    mode: transport.mode,
     success,
+    day_signed_in: daySignedIn,
+    claimed_by_job: (checkinResult === 'CLAIMED'),
     checkin_result: checkinResult,
     report,
     checkin: checkout,
     travel,
-    needs_attention: (!success) || (travel.result === 'ERROR') || (travel.result === 'NEED_CLAIM'),
+    needs_attention: (!success) || (!daySignedIn) || tokenCritical
+      || (travel.result === 'ERROR') || (travel.result === 'NEED_CLAIM'),
+    alerts,
+    token: transport.tokenInfo || null,
+    raw: log,
+  };
+}
+
+// ---------- 只读巡检（dry run）：只查状态，绝不领取 ----------
+async function runStatus() {
+  startBudget();
+  const log = [];
+  const transport = resolveTransport(log);
+  const alerts = tokenAlerts(transport.tokenInfo);
+  if (!transport.ok) {
+    return Object.assign({ mode: transport.mode, alerts, token: transport.tokenInfo || null, result: 'STATUS_FAILED' }, transport.out);
+  }
+  const { headers, endpoint } = transport;
+
+  let checkin = {};
+  let statusCode = CODE_NO_NETWORK;
+  try {
+    const [code, sbody] = await post(endpoint + '/v2/billing/meter/checkin-activity-status', headers, null, true);
+    statusCode = code;
+    logStep(log, '巡检-查状态', 'POST', '/v2/billing/meter/checkin-activity-status', code, sbody);
+    const status = isObject(sbody) ? sbody : {};
+    checkin = {
+      active: dig(status, 'active'),
+      today_checked_in: dig(status, 'today_checked_in'),
+      today_credit: dig(status, 'today_credit'),
+      streak_days: dig(status, 'streak_days'),
+      total_credits: dig(status, 'total_credits'),
+    };
+  } catch (e) {
+    log.push({ step: '巡检-签到状态', error: e.name });
+  }
+
+  let travel = { result: 'UNKNOWN', report: '旅行状态未查询' };
+  try {
+    const base = endpoint + '/v2/activity/growth';
+    const [tcode, tbody] = await get(base + '/buddy/travel/status', headers);
+    const state = dig(tbody, 'state');
+    travel = { result: (tcode >= 200 && tcode < 300) ? 'OK' : 'ERROR', http: tcode,
+      state: isObject(state) ? state : state };
+  } catch (e) {
+    travel = { result: 'ERROR', report: '旅行状态查询失败（' + e.name + '）' };
+  }
+
+  const signed = (checkin.today_checked_in === true || checkin.today_checked_in === 1);
+  const ok = (statusCode >= 200 && statusCode < 300);
+  const report = ok
+    ? ('只读巡检：今日' + (signed ? '已签到' : '尚未签到')
+      + '（连续 ' + asInt(checkin.streak_days) + ' 天，累计 ' + asInt(checkin.total_credits) + ' 积分）；本次未做任何领取')
+    : ('只读巡检：签到状态查询失败（' + httpLabel(statusCode) + '）');
+  return {
+    mode: transport.mode,
+    result: ok ? 'STATUS_OK' : 'STATUS_FAILED',
+    success: ok,
+    day_signed_in: signed,
+    checkin,
+    travel,
+    needs_attention: (!signed) || (!ok),
+    alerts,
+    token: transport.tokenInfo || null,
+    report,
     raw: log,
   };
 }
@@ -893,6 +1142,16 @@ async function main() {
   try {
     if (action === '--doctor') out = runDoctor();
     else if (action === '--export-token') { exportMode = true; out = runExportToken(); }
+    else if (action === '--status') out = await runStatus();
+    else if (action === '--version') out = { result: 'OK', success: true, report: 'buddy_checkin.js ' + VERSION };
+    else if (action === '--runtime-path') {
+      // 只做路径探测，供 export_token.sh / export_token.ps1 复用同一套逻辑（不含任何凭据）
+      const rt = findWorkbuddyRuntime();
+      out = {
+        result: 'OK', success: Boolean(rt), runtime: rt || '',
+        report: rt ? '已探测到 WorkBuddy 运行时' : '未探测到 WorkBuddy 运行时',
+      };
+    }
     else if (action === 'run' || action === '') out = await run();
     else out = { result: 'ERROR', report: '未知命令：' + action };
   } catch (e) {
@@ -910,6 +1169,12 @@ async function main() {
       return 1;
     }
     return 0;
+  }
+  if (out && typeof out === 'object' && !exportMode) {
+    // 统一附带元信息，便于下游解析与排障（schema 变更只在主版本号变化时发生）
+    out.schema = SCHEMA;
+    out.script_version = VERSION;
+    out.timestamp = new Date().toISOString();
   }
   // 脱敏后打印：token 从不进入输出，这里再兜底一次
   process.stdout.write(redact(JSON.stringify(out)) + '\n');
