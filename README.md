@@ -1,5 +1,9 @@
 # buddy-checkin · WorkBuddy「Buddy 加油站」每日签到自动化
 
+[![CI](https://github.com/Bring5/buddy-checkin/actions/workflows/ci.yml/badge.svg)](https://github.com/Bring5/buddy-checkin/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%3E%3D18-339933.svg)](package.json)
+
 让 WorkBuddy 的**每日签到**和**猫猫旅行（Buddy travel）**全自动完成，并把结果可靠地通知到邮箱：
 云端用 GitHub Actions 定时跑，凭据由本机一次性导出的 token 注入，**云端不依赖本机登录态**。
 
