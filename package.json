@@ -1,6 +1,6 @@
 {
   "name": "buddy-checkin",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "WorkBuddy「Buddy 加油站」每日签到与猫猫旅行自动化（云端 GitHub Actions / 本机均可）",
   "private": true,
   "license": "MIT",
@@ -22,9 +22,10 @@
     "status": "node buddy_checkin.js --status",
     "doctor": "node buddy_checkin.js --doctor",
     "version": "node buddy_checkin.js --version",
-    "check": "node --check buddy_checkin.js && node --check scripts/report.mjs",
-    "test": "node --check buddy_checkin.js && node --check scripts/report.mjs && node --check test/report.test.mjs && node test/report.test.mjs",
-    "report": "node scripts/report.mjs"
+    "check": "node --check buddy_checkin.js && node --check scripts/report.mjs && node --check scripts/weekly.mjs",
+    "test": "node --check buddy_checkin.js && node --check scripts/report.mjs && node --check scripts/weekly.mjs && node --check test/report.test.mjs && node --check test/weekly.test.mjs && node test/report.test.mjs && node test/weekly.test.mjs",
+    "report": "node scripts/report.mjs",
+    "weekly": "node scripts/weekly.mjs"
   },
   "keywords": [
     "workbuddy",
